@@ -941,7 +941,31 @@ button.link {
   }
 }
 
-/* settings popover */
+/* settings popover, a bottom sheet on phones */
+
+.settings-backdrop {
+  position: fixed;
+  z-index: 19;
+  inset: 0;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -4px 0 12px;
+}
+
+.settings-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.settings-head button.quiet {
+  height: 32px;
+  border-color: var(--line);
+}
 
 .settings-wrap {
   position: relative;
@@ -1098,10 +1122,30 @@ button.link {
   .settings {
     position: fixed;
     top: auto;
-    left: 12px;
-    right: 12px;
-    bottom: 12px;
+    left: 0;
+    right: 0;
+    bottom: 0;
     width: auto;
+    max-height: 85vh;
+    max-height: 85dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 16px 20px calc(20px + env(safe-area-inset-bottom));
+    border-radius: 14px 14px 0 0;
+    border-bottom: 0;
+  }
+  .settings-backdrop {
+    background: rgb(0 0 0 / 0.5);
+  }
+  body.sheet-open {
+    overflow: hidden;
+  }
+  .settings input[type='text'] {
+    height: 44px;
+    font-size: 16px;
+  }
+  .settings .toggle {
+    min-height: 32px;
   }
   .toasts {
     position: fixed;

@@ -28,7 +28,12 @@
           <input id="file" type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" hidden />
           <div class="settings-wrap">
             <button id="settingsBtn" type="button" class="quiet" aria-expanded="false" aria-controls="settings">Settings</button>
-            <div id="settings" class="settings" role="dialog" aria-label="Settings" hidden>
+            <div id="settingsBackdrop" class="settings-backdrop" hidden></div>
+            <div id="settings" class="settings" role="dialog" aria-labelledby="settingsTitle" hidden>
+              <div class="settings-head">
+                <h2 id="settingsTitle">Settings</h2>
+                <button id="settingsDone" type="button" class="quiet">Done</button>
+              </div>
               <label for="setGrid">Your grid square</label>
               <input id="setGrid" type="text" autocomplete="off" spellcheck="false" maxlength="6" placeholder="DN09" />
               <p id="gridMsg" class="field-msg" hidden>Use 4 or 6 characters, like DN09 or DN09ax.</p>

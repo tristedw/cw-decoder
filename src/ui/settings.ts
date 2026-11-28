@@ -79,22 +79,25 @@ export function bindSettings(prefs: Prefs) {
   };
   fill();
 
+  const backdrop = $<HTMLDivElement>('settingsBackdrop');
+  const done = $<HTMLButtonElement>('settingsDone');
   const open = (on: boolean) => {
     pop.hidden = !on;
+    backdrop.hidden = !on;
     btn.setAttribute('aria-expanded', String(on));
-    if (on) grid.focus();
+    document.body.classList.toggle('sheet-open', on);
+    // on a phone focusing the field pops the keyboard over the sheet, so
+    // only jump to it with a mouse
+    if (on && matchMedia('(pointer: fine)').matches) grid.focus();
+    if (!on) btn.focus({ preventScroll: true });
   };
   btn.addEventListener('click', () => open(pop.hidden));
+  done.addEventListener('click', () => open(false));
+  // a tap on the dimmed page closes it. scrolling or swiping inside the
+  // sheet does not, the old outside pointerdown check closed it on any swipe
+  backdrop.addEventListener('click', () => open(false));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !pop.hidden) {
-      open(false);
-      btn.focus();
-    }
-  });
-  document.addEventListener('pointerdown', (e) => {
-    if (pop.hidden) return;
-    const t = e.target as Node;
-    if (!pop.contains(t) && !btn.contains(t)) open(false);
+    if (e.key === 'Escape' && !pop.hidden) open(false);
   });
 
   grid.addEventListener('input', () => {
