@@ -2,6 +2,9 @@ import type { LaneUpdate } from '../decode/skimmer';
 import { WordSplitter } from '../decode/callsign';
 import { ContestTracker, toAdif, toCsv, type Qso } from '../decode/contest';
 import { countryOf } from '../decode/prefix';
+import { beam } from '../decode/geo';
+import type { Prefs } from './settings';
+import type { Hit } from './alerts';
 
 type LaneState = { id: number; tone: number; wpm: number; learning: boolean; text: string };
 type Heard = { call: string; count: number; tone: number; last: number };
@@ -10,6 +13,8 @@ type Tab = 'band' | 'heard' | 'log';
 const LANE_TEXT = 200;
 const HEARD_ROWS = 60;
 const LOG_ROWS = 200;
+// calls stay labelled on the waterfall this long after they were last copied
+const LABEL_MS = 45000;
 
 function ago(ms: number): string {
   const s = Math.round(ms / 1000);
@@ -56,6 +61,7 @@ export class Band {
   private splitters = new Map<string, WordSplitter>();
   private tones = new Map<string, number>();
   private heard = new Map<string, Heard>();
+  private countries = new Set<string>();
   private tracker = new ContestTracker(() => (this.dirty = true));
   private filterCall: string | null = null;
   private tab: Tab = 'band';
@@ -78,6 +84,8 @@ export class Band {
   private rate = $('rate');
   private pileup = $('pileup');
   private logTitle = $('logTitle');
+  private labels = $('callLabels');
+  private runBeam = $('runBeam');
   private showAll = $<HTMLButtonElement>('showAll');
   private qrz = $<HTMLAnchorElement>('qrz');
   private markers = $('laneMarkers');
@@ -86,7 +94,14 @@ export class Band {
     private fMin: number,
     private fMax: number,
     onPick: (hz: number) => void,
+    private prefs: Prefs,
+    private onHit: (hit: Hit) => void = () => {},
   ) {
+    prefs.onChange(() => this.render(performance.now(), true));
+    this.labels.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-tone]');
+      if (b) onPick(Number(b.dataset.tone));
+    });
     this.tracker.book.onMerge((from, to) => {
       const h = this.heard.get(from);
       if (!h) return;
@@ -132,6 +147,7 @@ export class Band {
     });
     $('clearHeard').addEventListener('click', () => {
       this.heard.clear();
+      this.countries.clear();
       this.render(performance.now(), true);
     });
     $('clearLog').addEventListener('click', () => {
@@ -201,6 +217,7 @@ export class Band {
     this.renderLanes();
     this.renderHeard();
     this.renderLog();
+    this.renderLabels();
   }
 
   private setTab(t: Tab) {
@@ -232,6 +249,13 @@ export class Band {
   }
 
   private addCall(call: string, tone: number) {
+    const country = countryOf(call);
+    if (country && !this.countries.has(country)) {
+      // the first call ever copied does not count as a new one, nothing to compare to
+      if (this.countries.size > 0 && this.prefs.value.newCountry) this.onHit({ call, country, tone, why: 'country' });
+      this.countries.add(country);
+    }
+    if (this.prefs.watchList().some((re) => re.test(call))) this.onHit({ call, country, tone, why: 'watch' });
     const h = this.heard.get(call) ?? { call, count: 0, tone, last: 0 };
     h.count++;
     h.tone = tone;
@@ -280,6 +304,38 @@ export class Band {
     );
   }
 
+  // skimmer style call labels along the top of the waterfall, at the tone
+  // each call was copied on. ones that would overlap drop to a second row
+  private renderLabels() {
+    const now = Date.now();
+    const span = this.fMax - this.fMin;
+    const recent = [...this.heard.values()]
+      .filter((h) => now - h.last < LABEL_MS && h.tone >= this.fMin && h.tone <= this.fMax)
+      .sort((a, b) => a.tone - b.tone);
+    // about how much of the width one label takes
+    const wide = 0.09;
+    const rows: number[] = [];
+    this.labels.replaceChildren(
+      ...recent.map((h) => {
+        const x = (h.tone - this.fMin) / span;
+        let row = rows.findIndex((end) => end < x - wide / 2);
+        if (row < 0) {
+          row = rows.length;
+          rows.push(0);
+        }
+        rows[row] = x + wide / 2;
+        const b = el('button', 'call-label', h.call);
+        b.type = 'button';
+        b.dataset.tone = String(Math.round(h.tone));
+        b.title = `Follow ${h.call} at ${Math.round(h.tone)} Hz`;
+        b.style.left = `${x * 100}%`;
+        b.style.top = `${row * 1.6 + 0.3}rem`;
+        b.style.opacity = String(Math.max(0.35, 1 - (now - h.last) / LABEL_MS));
+        return b;
+      }),
+    );
+  }
+
   private renderHeard() {
     const all = [...this.heard.values()];
     this.heardCount.textContent = all.length ? String(all.length) : '';
@@ -290,12 +346,16 @@ export class Band {
     $('clearHeard').hidden = !any;
     if (this.tab !== 'heard') return;
     const now = Date.now();
+    const home = this.prefs.home();
     this.heardBody.replaceChildren(
       ...rows.map((h) => {
         const tr = el('tr');
         const call = el('td');
         call.append(this.callButton(h.call));
-        tr.append(call, el('td', 'country', countryOf(h.call) ?? ''), el('td', undefined, String(h.count)), el('td', undefined, ago(now - h.last)));
+        const where = el('td', 'country', countryOf(h.call) ?? '');
+        const b = beam(h.call, home);
+        if (b) where.append(el('span', 'beam', b));
+        tr.append(call, where, el('td', undefined, String(h.count)), el('td', undefined, ago(now - h.last)));
         return tr;
       }),
     );
@@ -311,6 +371,7 @@ export class Band {
     const run = t.run;
     this.runCall.textContent = run ? run.call : 'Nobody yet';
     this.runCountry.textContent = run ? (countryOf(run.call) ?? '') : '';
+    this.runBeam.textContent = run ? beam(run.call, this.prefs.home()) : '';
     const runDone = done.filter((q) => q.run === run?.call).length;
     this.qsoCount.textContent = `${runDone} QSO${runDone === 1 ? '' : 's'}`;
     this.rate.textContent = `${t.rate(now)} an hour`;

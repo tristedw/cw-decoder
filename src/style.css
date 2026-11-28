@@ -940,3 +940,173 @@ button.link {
     gap: 18px;
   }
 }
+
+/* settings popover */
+
+.settings-wrap {
+  position: relative;
+}
+
+.settings {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 8px);
+  left: 0;
+  width: 320px;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--raised);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+}
+
+.settings label:not(.toggle) {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.settings input[type='text'] {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-transform: uppercase;
+}
+
+.settings input[type='text']::placeholder {
+  color: var(--faint);
+  text-transform: none;
+}
+
+.settings input[type='text']:focus-visible {
+  outline: 2px solid var(--tone);
+  outline-offset: 1px;
+}
+
+.field-help,
+.field-msg {
+  margin: 6px 0 16px;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.field-msg {
+  margin-bottom: 0;
+  color: var(--bad);
+}
+
+.field-msg + .field-help {
+  margin-top: 2px;
+}
+
+.settings .toggle {
+  display: flex;
+  margin: 0 0 10px;
+  white-space: normal;
+}
+
+.settings .toggle:last-child {
+  margin-bottom: 0;
+}
+
+/* alerts */
+
+.toasts {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(280px, 100%);
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--key) 50%, var(--line));
+  border-left: 3px solid var(--key);
+  border-radius: 6px;
+  background: var(--raised);
+  pointer-events: auto;
+}
+
+.toast p {
+  margin: 0;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.toast strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* beam heading under the country */
+
+.grid .country .beam {
+  display: block;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+/* call labels on the waterfall */
+
+.call-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.call-label {
+  position: absolute;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: 4px;
+  background: rgb(13 18 24 / 0.82);
+  color: var(--text);
+  font: 500 11px/1.4 inherit;
+  font-family: inherit;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.call-label:hover,
+.call-label:focus-visible {
+  border-color: var(--tone);
+  color: var(--tone);
+  opacity: 1 !important;
+}
+
+@media (max-width: 560px) {
+  .settings {
+    position: fixed;
+    top: auto;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: auto;
+  }
+  .toasts {
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    width: calc(100% - 24px);
+  }
+}

@@ -8,6 +8,10 @@
     <meta name="author" content="VE7TXK" />
     <meta name="theme-color" content="#14191f" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
   </head>
   <body>
     <div class="app">
@@ -22,6 +26,21 @@
           <button id="save" type="button" class="quiet" disabled>Save last 60 s</button>
           <button id="open" type="button" class="quiet">Open file</button>
           <input id="file" type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" hidden />
+          <div class="settings-wrap">
+            <button id="settingsBtn" type="button" class="quiet" aria-expanded="false" aria-controls="settings">Settings</button>
+            <div id="settings" class="settings" role="dialog" aria-label="Settings" hidden>
+              <label for="setGrid">Your grid square</label>
+              <input id="setGrid" type="text" autocomplete="off" spellcheck="false" maxlength="6" placeholder="DN09" />
+              <p id="gridMsg" class="field-msg" hidden>Use 4 or 6 characters, like DN09 or DN09ax.</p>
+              <p class="field-help">Shows the beam heading and distance to each station.</p>
+              <label for="setWatch">Watch for</label>
+              <input id="setWatch" type="text" autocomplete="off" spellcheck="false" placeholder="VE7NW, 9Y4*" />
+              <p class="field-help">Calls to flag when they show up. A star matches anything, so VE7* catches every VE7.</p>
+              <label class="toggle"><input type="checkbox" id="setNew" /> Flag new countries</label>
+              <label class="toggle"><input type="checkbox" id="setSound" /> Chirp on a flag</label>
+              <label class="toggle"><input type="checkbox" id="setNotify" /> Notify when the tab is in the background</label>
+            </div>
+          </div>
         </div>
 
         <div class="meters">
@@ -46,6 +65,7 @@
       <main class="copy">
         <div class="reader">
           <p id="status" class="status" role="alert" hidden></p>
+          <div id="toasts" class="toasts"></div>
           <div id="text" class="text" aria-live="polite" aria-label="Decoded text"><span id="decoded"></span><span id="pending" class="pending"></span><span id="cursor" class="cursor" aria-hidden="true"></span></div>
           <div id="empty" class="empty">
             <h1>Press Start to listen</h1>
@@ -89,7 +109,7 @@
             <dl class="runbox">
               <div>
                 <dt>Running</dt>
-                <dd><span id="runCall">Nobody yet</span> <span id="runCountry" class="muted"></span></dd>
+                <dd><span id="runCall">Nobody yet</span> <span id="runCountry" class="muted"></span> <span id="runBeam" class="muted"></span></dd>
               </div>
               <div class="run-stats">
                 <dd id="qsoCount">0 QSOs</dd>
@@ -131,6 +151,7 @@
             <canvas id="waterfall"></canvas>
             <div id="marker" class="marker" hidden></div>
             <div id="laneMarkers"></div>
+            <div id="callLabels" class="call-labels"></div>
           </div>
         </div>
 

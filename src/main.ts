@@ -9,6 +9,8 @@ import { Waterfall } from './ui/waterfall';
 import { Scope } from './ui/scope';
 import { Band } from './ui/band';
 import { isCallsign } from './decode/callsign';
+import { Prefs, bindSettings } from './ui/settings';
+import { Alerter } from './ui/alerts';
 import type { Update } from './worklet/messages';
 
 const F_MIN = 200;
@@ -76,7 +78,10 @@ const levelText = $<HTMLParagraphElement>('levelText');
 
 const waterfall = new Waterfall($<HTMLCanvasElement>('waterfall'), F_MIN, F_MAX);
 const scope = new Scope($<HTMLCanvasElement>('scope'));
-const band = new Band(F_MIN, F_MAX, (hz) => tuneTo(hz));
+const prefs = new Prefs();
+bindSettings(prefs);
+const alerter = new Alerter(prefs, (hz) => tuneTo(hz));
+const band = new Band(F_MIN, F_MAX, (hz) => tuneTo(hz), prefs, (hit) => alerter.fire(hit));
 
 let engine: Engine | null = null;
 let running = false;
@@ -599,4 +604,14 @@ if (!navigator.mediaDevices?.getUserMedia) {
   // labels only show once permission was granted before, fill what we can
   void fillDevices(stored(DEVICE_KEY) ?? undefined);
   filterChk.checked = stored(FILTER_KEY) !== '0';
+}
+
+// offline support once built, the dev server rebuilds on every change so it
+// stays out of the way there
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {
+      // no offline mode, the page still works
+    });
+  });
 }
