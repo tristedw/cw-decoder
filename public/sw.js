@@ -2,10 +2,26 @@
 // there is a connection so updates show up, everything else is served from
 // the cache once seen. Built assets have a hash in the name so they never go
 // stale.
-const CACHE = 'cw-decoder-v1';
+const CACHE = 'cw-decoder-v2';
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './manifest.webmanifest', './favicon.svg', './icon-192.png'])));
+  // the page lists its own scripts and styles, grab those too so it works
+  // offline straight after the first visit
+  e.waitUntil(
+    caches.open(CACHE).then(async (c) => {
+      await c.addAll(['./', './manifest.webmanifest', './favicon.svg', './icon-192.png']);
+      const page = await (await c.match('./')).text();
+      const assets = [...page.matchAll(/(?:src|href)="(\.\/assets\/[^"]+)"/g)].map((m) => m[1]);
+      await c.addAll(assets);
+      // the worklet and the fonts are only named inside the script and styles
+      const more = new Set();
+      for (const a of assets) {
+        const text = await (await c.match(a)).text();
+        for (const m of text.matchAll(/assets\/[\w.-]+\.(?:js|woff2)/g)) more.add(`./${m[0]}`);
+      }
+      await c.addAll([...more].filter((a) => !assets.includes(a)));
+    }),
+  );
   self.skipWaiting();
 });
 

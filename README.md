@@ -18,7 +18,7 @@ Made by Tristan Edwards, VE7TXK.
 - **Knows what it is unsure of.** Each character gets a confidence from its signal strength and how cleanly its marks were timed. Unsure ones show dimmed, and words that look like noise (lone E and T, E/I mush, pileup junk) are cleared before they reach the screen. Hide noise off shows everything.
 - **Decodes recordings.** Drop a WAV, MP3 or M4A on the page.
 - **Records samples.** Record, or save the last 60 seconds after the fact, straight to a WAV.
-- **Installs as an app** and works offline after the first visit.
+- **Installs as an app** and works offline after the first visit, so it still runs at a field day with no signal.
 - **Works on phones**, and nothing leaves the device. No server, no accounts, no tracking.
 
 ## How it works
