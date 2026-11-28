@@ -23,7 +23,9 @@ Mac side: the 3.5mm jack on a MacBook is headphone out plus headset mic (TRRS). 
 - TRRS breakout cable into the mic contact. Mono, mic level, so radio audio needs to be turned way down or padded or it will clip.
 - USB audio adapter with a mic/line input. Cleaner, cheap, recommended.
 
-App just asks for an input device, so either works.
+For now: no cable at all. Hold a headphone up to the built in Mac mic and decode off that. Room noise and mic processing make it worse than a wired feed, but it is enough to build and test against. In macOS, make sure Mic Mode is set to Standard, Voice Isolation will eat the tone.
+
+App just asks for an input device, so any of these work.
 
 ## Stack
 
@@ -78,16 +80,35 @@ Synth generates known text as CW audio with adjustable SNR, fading and timing sl
 
 ## Milestones
 
-1. Scaffold, audio input, level meter, waterfall. Proves the cable and levels.
-2. Synth and decoder core with tests, fixed tone and fixed speed.
-3. Live decode in the worklet, text on screen.
-4. Auto tone and auto speed tracking.
-5. Adaptive threshold tuned against real recordings.
+1. Done. Scaffold, audio input, level meter, waterfall.
+2. Done. Synth and decoder core with tests.
+3. Done. Live decode in the worklet, text on screen, test signal mode.
+4. Done. Auto tone and auto speed tracking.
+5. Next. Tune against real off air recordings from the radio, save some as test fixtures.
 6. UI polish, settings saved locally.
 7. Maybe: Tauri wrapper, multi signal decode, CI-V.
 
+## Decoder notes
+
+What got learned tuning against the synth:
+
+- Peak and floor trackers for the threshold fall apart in noise, they chase spikes and dips. Averaging the level while key down and while key up works much better.
+- The space average has to be slow to rise or a mark the key missed gets soaked into it and the slicer never recovers.
+- A slow peak tracker holds the threshold too high in a fade. Only use it to get started on a new signal.
+- The squelch needs a reference that does not come from the envelope itself. Noise floor off the FFT, converted to expected envelope power for the current filter length, works and calibrates to about 1.0 on pure noise.
+- Noise blips can run the speed estimate away (short blips, lower dit, shorter filter, more blips). Fixed with a glitch filter tied to the dit length, a 10 ms floor, medians in the clustering and dropping marks way under the typical length.
+- Filter sized from the old speed smears a faster sender's gaps shut. Learning uses a short fixed filter, then the recorded audio is run again with the real one.
+- Filter at 0.55 of a unit is the best trade between noise and following speed changes.
+
+Research:
+- Chrome turns off all mic processing with echoCancellation false. Safari keeps some of it (WebKit bug 192932), so Chrome is the browser for this.
+- Hand sent element ranges from the hpsdr / xdemorse docs: dit 0.5 to 2 units, char gap 2 to 4, word gap over 4.
+
+## Decided
+
+- Browser tab is fine, no native app for now
+- Audio path for now is headphone held to the Mac mic. Wired later.
+
 ## Open questions
 
-- Which audio path into the Mac (TRRS cable or USB adapter)
-- Need a real native app or is a browser tab fine
 - Log decoded text to a file or just on screen

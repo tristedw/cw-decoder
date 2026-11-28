@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CW decoder</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="strip">
+        <div class="controls">
+          <label for="device" class="sr-only">Input device</label>
+          <select id="device">
+            <option value="">Default input</option>
+          </select>
+          <button id="run" type="button" class="run">Start</button>
+          <button id="record" type="button" class="record"><span class="rec-dot" aria-hidden="true"></span><span id="recordText">Record sample</span></button>
+          <button id="save" type="button" class="quiet" disabled>Save last 60 s</button>
+        </div>
+
+        <div class="meters">
+          <p class="state" id="state" data-state="off"><span class="dot" aria-hidden="true"></span><span id="stateText">Stopped</span></p>
+          <dl class="readouts">
+            <div>
+              <dt id="toneLabel">Tone</dt>
+              <dd id="toneVal" class="tone">--</dd>
+            </div>
+            <div>
+              <dt>Speed</dt>
+              <dd id="wpmVal">--</dd>
+            </div>
+            <div>
+              <dt>SNR</dt>
+              <dd id="snrVal">--</dd>
+            </div>
+          </dl>
+        </div>
+      </header>
+
+      <main class="copy">
+        <p id="status" class="status" role="alert" hidden></p>
+        <div id="text" class="text" aria-live="polite" aria-label="Decoded text">
+          <span id="decoded"></span><span id="cursor" class="cursor" aria-hidden="true"></span>
+        </div>
+        <div id="empty" class="empty">
+          <h1>Nothing decoded yet</h1>
+          <p>Pick the input the radio audio is on and press <strong>Start</strong>. The tone shows up as a bright line in the spectrum below.</p>
+          <p class="tip">Using the Mac mic? Set Mic Mode to Standard in Control Center, Voice Isolation filters the tone out.</p>
+        </div>
+        <footer class="copy-bar">
+          <p id="saved" class="saved" role="status"></p>
+          <div class="actions">
+            <p id="undoBox" class="undo" hidden>Text cleared. <button id="undo" type="button" class="link">Undo</button></p>
+            <button id="copy" type="button" class="quiet">Copy</button>
+            <button id="clear" type="button" class="quiet">Clear</button>
+          </div>
+        </footer>
+      </main>
+
+      <section class="dock">
+        <div class="panel spectrum">
+          <div class="panel-head">
+            <h2>Spectrum</h2>
+            <p id="tuneHint" class="hint">Click to lock a tone</p>
+            <button id="auto" type="button" class="link" hidden>Back to auto tone</button>
+          </div>
+          <div id="axis" class="axis" aria-hidden="true"></div>
+          <div id="fall" class="fall" tabindex="0" aria-label="Waterfall. Click, or use the left and right arrow keys, to lock a tone.">
+            <canvas id="waterfall"></canvas>
+            <div id="marker" class="marker" hidden></div>
+          </div>
+        </div>
+
+        <div class="panel keying">
+          <div class="panel-head">
+            <h2>Keying</h2>
+            <p class="hint">Envelope against the key threshold</p>
+          </div>
+          <div class="scope">
+            <canvas id="scope" aria-label="Envelope and threshold"></canvas>
+          </div>
+          <div class="level">
+            <div class="meter" aria-hidden="true">
+              <div id="rms" class="rms"></div>
+              <div id="peak" class="peak"></div>
+            </div>
+            <p id="levelText" class="level-text">Input level</p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
