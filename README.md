@@ -11,16 +11,25 @@ npm run dev
 
 Open the local link in Chrome. Chrome is the one to use: Safari does not fully turn off its mic processing even when asked, and that processing eats steady tones.
 
-Pick the input, press **Start**. Click the spectrum to lock onto a tone by hand.
+Pick the input, press **Start**. Or drop a recording on the page, or use **Open file**, to decode it.
+
+## What it does
+
+- Decodes the strongest keyed signal and shows it big, with the dits and dahs of the letter coming in shown live.
+- **On the band**: every other station gets its own lane with tone, speed and text. Click one to follow it.
+- **Heard**: callsigns pulled out of everything copied, with how often and where. Click one to look it up on QRZ.
+- Every character gets a confidence. Unsure ones show dimmed, and words that look like noise (lone E and T, E/I mush, pileup junk) get cleared. **Hide noise** off shows everything.
+- Skips steady carriers and birdies, ignores clicks and static crashes, and ignores a nearby station leaking in.
+- Remembers the input you picked.
 
 ## Recording samples
 
 Real audio is what the decoder gets tuned on.
 
-- **Record sample** starts the mic if needed and records until you press it again. Up to 5 minutes.
+- **Record** starts the mic if needed and records until you press it again. Up to 5 minutes.
 - **Save last 60 s** grabs the last minute after the fact, handy right after it botches something.
 
-Both save straight into `samples/` while the dev server is running. Run them through the decoder with:
+On the local dev server both save straight into `samples/`. Anywhere else they download. Run them through the decoder with:
 
 ```
 npm run decode samples/*.wav

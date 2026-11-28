@@ -1,4 +1,5 @@
 import { CwDecoder } from '../decode/decoder';
+import { Skimmer } from '../decode/skimmer';
 import type { Dump, ToWorklet, Update } from './messages';
 
 // the worklet globals are not in the DOM typings
@@ -17,8 +18,11 @@ const RECORD_MAX_S = 300;
 
 class CwProcessor extends scope.AudioWorkletProcessor {
   private dec: CwDecoder;
+  private skim = new Skimmer(scope.sampleRate);
   private text = '';
   private conf: number[] = [];
+  private pending = '';
+  private pendingConf: number[] = [];
   private env: number[] = [];
   private thr: number[] = [];
   private key: number[] = [];
@@ -37,6 +41,10 @@ class CwProcessor extends scope.AudioWorkletProcessor {
         this.text += s;
         for (let i = 0; i < s.length; i++) this.conf.push(c);
       },
+      onPending: (w, c) => {
+        this.pending = w;
+        this.pendingConf = c;
+      },
       onFrame: (e, t, k) => {
         this.env.push(e);
         this.thr.push(t);
@@ -47,7 +55,15 @@ class CwProcessor extends scope.AudioWorkletProcessor {
       const m = ev.data;
       if (m.type === 'tone') this.dec.setTone(m.hz);
       // the last 60 s survives a reset so it can still be saved after a stop
-      else if (m.type === 'reset') this.dec.reset();
+      else if (m.type === 'reset') {
+        this.dec.reset();
+        this.skim.reset();
+        this.pending = '';
+        this.pendingConf = [];
+      } else if (m.type === 'filter') {
+        this.dec.setWordFilter(m.on);
+        this.skim.setWordFilter(m.on);
+      }
       else if (m.type === 'dump') this.dump(m.id);
       else if (m.type === 'record') {
         this.rec = [];
@@ -61,6 +77,7 @@ class CwProcessor extends scope.AudioWorkletProcessor {
     const ch = inputs[0]?.[0];
     if (ch) {
       this.dec.process(ch);
+      this.skim.process(ch, this.dec);
       this.keep(ch);
       if (this.rec) {
         this.rec.push(ch.slice());
@@ -123,7 +140,18 @@ class CwProcessor extends scope.AudioWorkletProcessor {
     const env = Float32Array.from(this.env);
     const thr = Float32Array.from(this.thr);
     const key = Uint8Array.from(this.key);
-    const msg: Update = { type: 'update', text: this.text, conf: this.conf, env, thr, key, ...this.dec.stats };
+    const msg: Update = {
+      type: 'update',
+      text: this.text,
+      conf: this.conf,
+      pending: this.pending,
+      pendingConf: this.pendingConf,
+      lanes: this.skim.take(),
+      env,
+      thr,
+      key,
+      ...this.dec.stats,
+    };
     this.port.postMessage(msg, [env.buffer, thr.buffer, key.buffer]);
     this.text = '';
     this.conf = [];

@@ -10,6 +10,9 @@ export class Engine {
   private node: AudioWorkletNode;
   private source: AudioNode | null = null;
   private stream: MediaStream | null = null;
+  private speaker: GainNode;
+  // called when a file finishes playing
+  onEnded: () => void = () => {};
   private waiting = new Map<number, (s: Float32Array) => void>();
   private nextId = 1;
 
@@ -37,6 +40,11 @@ export class Engine {
     const sink = ctx.createGain();
     sink.gain.value = 0;
     this.node.connect(sink).connect(ctx.destination);
+
+    // files get played out loud so you can follow along, the mic never does
+    this.speaker = ctx.createGain();
+    this.speaker.gain.value = 0;
+    this.speaker.connect(ctx.destination);
   }
 
   static async create(): Promise<Engine> {
@@ -86,19 +94,48 @@ export class Engine {
         channelCount: 1,
       },
     });
-    this.detach();
-    const src = this.ctx.createMediaStreamSource(stream);
-    src.connect(this.analyser);
-    src.connect(this.node);
-    this.source = src;
+    this.attach(this.ctx.createMediaStreamSource(stream));
     this.stream = stream;
-    this.send({ type: 'reset' });
+    this.speaker.gain.value = 0;
     return stream.getAudioTracks()[0]?.getSettings().deviceId;
   }
 
+  async decodeFile(file: File): Promise<AudioBuffer> {
+    return this.ctx.decodeAudioData(await file.arrayBuffer());
+  }
+
+  // plays a recording through the decoder in real time
+  useBuffer(buf: AudioBuffer) {
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.onended = () => {
+      if (this.source === src) this.onEnded();
+    };
+    this.attach(src);
+    src.connect(this.speaker);
+    this.speaker.gain.value = 0.7;
+    src.start();
+  }
+
+  private attach(src: AudioNode) {
+    this.detach();
+    src.connect(this.analyser);
+    src.connect(this.node);
+    this.source = src;
+    this.send({ type: 'reset' });
+  }
+
   detach() {
-    this.source?.disconnect();
+    const src = this.source;
     this.source = null;
+    if (src instanceof AudioBufferSourceNode) {
+      try {
+        src.stop();
+      } catch {
+        // never started or already done
+      }
+    }
+    src?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
   }

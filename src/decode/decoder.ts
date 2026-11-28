@@ -20,12 +20,17 @@ const LEARN_FILTER_MS = 12;
 // tone has to be this far over the quieter side channel for the key to go
 // down, so broadband clicks and room noise do not key it
 const SIDE_RATIO = 2.5;
+// tone has to beat the near channels by this much, otherwise it is another
+// station close by leaking in
+const NEAR_RATIO = 0.6;
 // boxcar length once the speed is known, in units
 const FILTER_UNITS = 0.55;
 
 export type DecoderEvents = {
-  // conf is 0 to 1, how sure the decoder is about the character
+  // committed text. conf is 0 to 1, how sure the decoder is about the character
   onText: (s: string, conf: number) => void;
+  // the word still coming in, not committed yet
+  onPending?: (word: string, conf: number[]) => void;
   onFrame?: (env: number, thr: number, key: boolean) => void;
 };
 
@@ -107,6 +112,7 @@ export class CwDecoder {
   private open = false;
   private delay = new Float32Array(DELAY_FRAMES);
   private sideDelay = new Float32Array(DELAY_FRAMES);
+  private nearDelay = new Float32Array(DELAY_FRAMES);
   private delayPos = 0;
   private delayFill = 0;
   private energy = new Float64Array(WINDOW_FRAMES);
@@ -129,6 +135,7 @@ export class CwDecoder {
     this.timer = new MorseTimer((s, conf) => this.ev.onText(s, conf));
     this.timer.onLearned = () => (this.rerunDue = true);
     this.timer.onRelearn = () => this.startRecording();
+    this.timer.onPending = (w, c) => this.ev.onPending?.(w, c);
     this.history = new History(Math.round(sampleRate * PREROLL_S));
   }
 
@@ -153,14 +160,18 @@ export class CwDecoder {
       const audio = join(this.recording);
       this.recording = [];
       this.recorded = 0;
-      // keep the station level from the learning pass so noise before the
-      // first real mark gets scored against it on the way through again
-      const ref = this.slicer.ref;
+      // station level starts over too. the learning pass can include the
+      // tail of a different station that was just on, and carrying that over
+      // would mark the real start of this one as weak
       this.resetKeyPath();
-      this.slicer.ref = ref;
       this.setFilter();
       this.detector.process(audio, this.onMag);
     }
+  }
+
+  // off shows every word, even ones that look like noise
+  setWordFilter(on: boolean) {
+    this.timer.filter = on;
   }
 
   setTone(hz: number | null) {
@@ -175,6 +186,11 @@ export class CwDecoder {
     this.retune();
     this.timer.reset();
     this.startRecording();
+  }
+
+  // keyed signals on the band right now, strongest first
+  get peaks() {
+    return this.finder.peaks;
   }
 
   get stats(): DecoderStats {
@@ -220,6 +236,7 @@ export class CwDecoder {
     this.pending = 0;
     this.delay.fill(0);
     this.sideDelay.fill(0);
+    this.nearDelay.fill(0);
     this.delayPos = 0;
     this.delayFill = 0;
     this.energy.fill(0);
@@ -242,7 +259,7 @@ export class CwDecoder {
     this.heldSpace = 0;
   }
 
-  private onMag = (input: number, lo: number, hi: number) => {
+  private onMag = (input: number, lo: number, hi: number, nearIn: number) => {
     // speed just got learned, the rest of this block gets handled in the rerun
     if (this.rerunDue) return;
     const frameMs = this.detector.frameMs;
@@ -255,8 +272,10 @@ export class CwDecoder {
 
     const m = this.delay[this.delayPos];
     const side = this.sideDelay[this.delayPos];
+    const near = this.nearDelay[this.delayPos];
     this.delay[this.delayPos] = input;
     this.sideDelay[this.delayPos] = Math.min(lo, hi);
+    this.nearDelay[this.delayPos] = nearIn;
     this.delayPos = (this.delayPos + 1) % DELAY_FRAMES;
     if (this.delayFill < DELAY_FRAMES) {
       this.delayFill++;
@@ -274,7 +293,7 @@ export class CwDecoder {
     this.open = this.frame < this.openUntil;
 
     const noiseMean = Math.sqrt((Math.PI * this.finder.noiseVar) / samples);
-    const minOn = Math.max(noiseMean * NOISE_FLOOR, side * SIDE_RATIO);
+    const minOn = Math.max(noiseMean * NOISE_FLOOR, side * SIDE_RATIO, near * NEAR_RATIO);
     const raw = this.slicer.update(m, this.open, minOn, noiseMean);
 
     // a state change has to hold for a bit before it counts, then the edge

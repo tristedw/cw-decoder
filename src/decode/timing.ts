@@ -1,4 +1,4 @@
-import { lookup, UNKNOWN } from './morse';
+import { decodeChar, keepWord, type Element } from './charDecoder';
 
 const WINDOW = 24;
 const LEARN_MARKS = 8;
@@ -13,6 +13,8 @@ const MIN_BURST = 4;
 const DROP_CONF = 0.35;
 const MIN_DIT = 20;
 const MAX_DIT = 240;
+// a word this long with no gap is junk running together, commit it anyway
+const MAX_WORD = 16;
 
 function clampDit(ms: number) {
   return Math.min(MAX_DIT, Math.max(MIN_DIT, ms));
@@ -28,6 +30,11 @@ function median(a: number[]): number {
 // speed from the last couple dozen marks by splitting them into a dit
 // cluster and a dah cluster.
 //
+// Characters build up into a word that only gets committed once the word gap
+// shows up. The word in progress goes out through onPending so it can be
+// shown live, then it either gets committed through emit or thrown out as
+// noise.
+//
 // A new signal starts in learning mode: it only collects timing, prints
 // nothing, and calls onLearned once it has enough. The decoder then feeds
 // the same audio through again and this time it prints.
@@ -36,15 +43,20 @@ export class MorseTimer {
   dah = DEFAULT_DIT * 3;
   gap = DEFAULT_DIT;
   acquiring = true;
+  // off shows everything, even words that look like noise
+  filter = true;
   onLearned?: () => void;
   onRelearn?: () => void;
+  onPending?: (word: string, conf: number[]) => void;
 
   private gapKnown = false;
   private marks: number[] = [];
   private spaces: number[] = [];
   private split = false;
-  private pattern = '';
-  private quality: number[] = [];
+  private els: Element[] = [];
+  private gaps: number[] = [];
+  private word: string[] = [];
+  private wordConf: number[] = [];
   private charDone = true;
   private wordDone = true;
   private last = '';
@@ -62,7 +74,9 @@ export class MorseTimer {
 
   // dits and dahs of the character being keyed right now
   get current() {
-    return this.acquiring ? '' : this.pattern;
+    if (this.acquiring) return '';
+    const mid = (this.dit + this.dah) / 2;
+    return this.els.map((e) => (e.ms < mid ? '.' : '-')).join('');
   }
 
   reset() {
@@ -75,13 +89,12 @@ export class MorseTimer {
 
   // new signal, forget the timing stats but keep the speed as a starting guess
   restart() {
+    this.commitWord();
     if (this.last && this.last !== ' ') this.out(' ', 1);
     this.acquiring = true;
     this.clearStats();
     this.gapKnown = false;
-    this.pattern = '';
-    this.quality = [];
-    this.charDone = true;
+    this.clearChar();
     this.wordDone = true;
   }
 
@@ -99,7 +112,10 @@ export class MorseTimer {
   // a space that just ended
   space(ms: number) {
     this.learnSpace(ms);
-    if (!this.acquiring) this.applySpace(ms);
+    if (this.acquiring) return;
+    // a gap inside a character, kept for working out bad patterns
+    if (!this.charDone && this.els.length && ms < 2 * this.unit) this.gaps.push(ms);
+    this.applySpace(ms);
   }
 
   // key is up and has been for ms so far
@@ -126,10 +142,11 @@ export class MorseTimer {
     // the decoder runs the audio through again, so start the stats and any
     // half built character over
     this.clearStats();
-    this.pattern = '';
-    this.quality = [];
-    this.charDone = true;
+    this.clearChar();
+    this.word = [];
+    this.wordConf = [];
     this.wordDone = true;
+    this.onPending?.('', []);
     this.onLearned?.();
   }
 
@@ -143,37 +160,56 @@ export class MorseTimer {
     return ms > CARRIER_MS || (!this.acquiring && this.marks.length >= 8 && ms > 4 * this.dah);
   }
 
+  private clearChar() {
+    this.els = [];
+    this.gaps = [];
+    this.charDone = true;
+  }
+
   private applyMark(ms: number, quality: number) {
     if (this.isCarrier(ms)) {
-      this.pattern = '';
-      this.quality = [];
-      this.charDone = true;
+      this.clearChar();
       return;
     }
-    this.pattern += ms < (this.dit + this.dah) / 2 ? '.' : '-';
-    this.quality.push(quality);
+    this.els.push({ ms, q: quality });
     this.charDone = false;
   }
 
   private applySpace(ms: number) {
     const u = this.unit;
     if (!this.charDone && ms >= 2 * u) {
-      const conf = this.quality.reduce((a, b) => a + b, 0) / Math.max(1, this.quality.length);
-      if (conf >= DROP_CONF) {
-        this.out(this.pattern.length > 8 ? UNKNOWN : lookup(this.pattern), conf);
+      const g = decodeChar(this.els, this.gaps, this.dit, this.dah, u);
+      if (g.conf >= DROP_CONF) {
+        for (const ch of g.text) {
+          this.word.push(ch);
+          this.wordConf.push(g.conf);
+        }
         this.wordDone = false;
+        this.onPending?.(this.word.join(''), this.wordConf);
+        if (this.word.length >= MAX_WORD) this.commitWord();
       }
-      this.pattern = '';
-      this.quality = [];
-      this.charDone = true;
+      this.clearChar();
     }
     if (this.charDone && !this.wordDone && ms >= 5 * u) {
-      this.out(' ', 1);
+      this.commitWord();
       this.wordDone = true;
     }
   }
 
+  private commitWord() {
+    if (!this.word.length) return;
+    if (!this.filter || keepWord(this.word, this.wordConf)) {
+      this.word.forEach((ch, i) => this.out(ch, this.wordConf[i]));
+      this.out(' ', 1);
+    }
+    this.word = [];
+    this.wordConf = [];
+    this.onPending?.('', []);
+  }
+
   private out(s: string, conf: number) {
+    // no space at the very start or doubled up
+    if (s === ' ' && (!this.last || this.last === ' ')) return;
     this.last = s;
     this.emit(s, conf);
   }

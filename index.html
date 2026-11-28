@@ -19,6 +19,8 @@
           <button id="run" type="button" class="run">Start</button>
           <button id="record" type="button" class="record"><span class="rec-dot" aria-hidden="true"></span><span id="recordText">Record</span></button>
           <button id="save" type="button" class="quiet" disabled>Save last 60 s</button>
+          <button id="open" type="button" class="quiet">Open file</button>
+          <input id="file" type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" hidden />
         </div>
 
         <div class="meters">
@@ -41,22 +43,46 @@
       </header>
 
       <main class="copy">
-        <p id="status" class="status" role="alert" hidden></p>
-        <div id="text" class="text" aria-live="polite" aria-label="Decoded text">
-          <span id="decoded"></span><span id="cursor" class="cursor" aria-hidden="true"></span>
-        </div>
-        <div id="empty" class="empty">
-          <h1>Press Start to listen</h1>
-          <p class="tip">On the Mac mic, set Mic Mode to Standard.</p>
-        </div>
-        <footer class="copy-bar">
-          <p id="saved" class="saved" role="status"></p>
-          <div class="actions">
-            <p id="undoBox" class="undo" hidden>Text cleared. <button id="undo" type="button" class="link">Undo</button></p>
-            <button id="copy" type="button" class="quiet">Copy</button>
-            <button id="clear" type="button" class="quiet">Clear</button>
+        <div class="reader">
+          <p id="status" class="status" role="alert" hidden></p>
+          <div id="text" class="text" aria-live="polite" aria-label="Decoded text">
+            <span id="decoded"></span><span id="pending" class="pending"></span><span id="cursor" class="cursor" aria-hidden="true"></span>
           </div>
-        </footer>
+          <div id="empty" class="empty">
+            <h1>Press Start to listen</h1>
+            <p>Or drop a recording here to decode it.</p>
+          </div>
+          <footer class="copy-bar">
+            <p id="saved" class="saved" role="status"></p>
+            <div class="actions">
+              <p id="undoBox" class="undo" hidden>Text cleared. <button id="undo" type="button" class="link">Undo</button></p>
+              <label class="toggle"><input type="checkbox" id="filter" checked /> Hide noise</label>
+              <button id="copy" type="button" class="quiet">Copy</button>
+              <button id="clear" type="button" class="quiet">Clear</button>
+            </div>
+          </footer>
+        </div>
+
+        <aside class="band" aria-label="Band activity">
+          <section class="band-part">
+            <h2>On the band</h2>
+            <ul id="lanes" class="lanes"></ul>
+            <p id="lanesEmpty" class="side-empty">Other stations show up here. Click one to follow it.</p>
+          </section>
+          <section class="band-part">
+            <div class="band-head">
+              <h2>Heard</h2>
+              <button id="clearHeard" type="button" class="link" hidden>Clear</button>
+            </div>
+            <table id="heardTable" class="heard" hidden>
+              <thead>
+                <tr><th scope="col">Call</th><th scope="col">Times</th><th scope="col">Tone</th><th scope="col">Last</th></tr>
+              </thead>
+              <tbody id="heard"></tbody>
+            </table>
+            <p id="heardEmpty" class="side-empty">Callsigns show up here as they come in.</p>
+          </section>
+        </aside>
       </main>
 
       <section class="dock">
@@ -70,6 +96,7 @@
           <div id="fall" class="fall" tabindex="0" aria-label="Waterfall. Click, or use the left and right arrow keys, to lock a tone.">
             <canvas id="waterfall"></canvas>
             <div id="marker" class="marker" hidden></div>
+            <div id="laneMarkers"></div>
           </div>
         </div>
 

@@ -61,6 +61,7 @@ select {
   display: grid;
   grid-template-rows: auto minmax(220px, 1fr) auto;
   height: 100vh;
+  height: 100dvh;
   max-width: 1440px;
   margin: 0 auto;
   padding: 0 28px 24px;
@@ -236,11 +237,23 @@ select:hover {
 /* decoded copy */
 
 .copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 32px;
+  min-height: 0;
+  padding: 28px 0 16px;
+}
+
+.reader {
   position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 28px 0 16px;
+  min-width: 0;
+}
+
+.pending {
+  color: var(--dim);
 }
 
 .text {
@@ -290,7 +303,7 @@ select:hover {
 
 .empty {
   position: absolute;
-  top: 28px;
+  top: 0;
   left: 0;
   max-width: 52ch;
   color: var(--dim);
@@ -308,9 +321,14 @@ select:hover {
   font-size: 15px;
 }
 
-.empty .tip {
+.empty p {
   color: var(--faint);
-  font-size: 14px;
+}
+
+body.dragging .reader {
+  outline: 2px dashed var(--tone);
+  outline-offset: 8px;
+  border-radius: 4px;
 }
 
 /* characters the decoder is not sure about */
@@ -381,6 +399,160 @@ button.quiet:disabled {
 .controls button.quiet {
   height: 36px;
   border-color: var(--line);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: 8px;
+  color: var(--dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toggle input {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--tone);
+}
+
+/* band activity */
+
+.band {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-left: 24px;
+  border-left: 1px solid var(--line);
+}
+
+.band h2 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.band-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.band-head .link {
+  font-size: 12px;
+}
+
+.side-empty {
+  margin: 0;
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lane {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lane:hover {
+  border-color: var(--line-strong);
+}
+
+.lane-head {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lane-tone {
+  color: var(--tone);
+  font-weight: 600;
+}
+
+.lane-wpm {
+  color: var(--faint);
+}
+
+.lane-text {
+  display: flex;
+  justify-content: flex-end;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+.lane-text:empty::before {
+  content: 'Listening';
+  color: var(--faint);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.heard {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.heard th {
+  padding: 0 0 6px;
+  color: var(--faint);
+  font-weight: 400;
+  font-size: 12px;
+  text-align: left;
+}
+
+.heard td {
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+}
+
+.heard td:first-child a {
+  color: var(--text);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-decoration: none;
+}
+
+.heard td:first-child a:hover {
+  color: var(--tone);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.lane-marker {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 14px;
+  background: var(--key);
+  pointer-events: none;
 }
 
 button.link {
@@ -530,8 +702,24 @@ button.link {
   .app {
     height: auto;
     min-height: 100vh;
-    grid-template-rows: auto minmax(260px, auto) auto;
+    grid-template-rows: auto auto auto;
     padding: 0 16px 16px;
+  }
+  .copy {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  .reader {
+    min-height: 260px;
+  }
+  .text {
+    max-height: 50vh;
+  }
+  .band {
+    padding: 20px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    overflow: visible;
   }
   .dock {
     grid-template-columns: 1fr;
@@ -545,6 +733,16 @@ button.link {
 @media (max-width: 560px) {
   .opts {
     flex-wrap: wrap;
+  }
+  .controls select {
+    max-width: 100%;
+    flex: 1 1 100%;
+  }
+  .copy-bar {
+    flex-wrap: wrap;
+  }
+  .fall {
+    height: 140px;
   }
   .readouts {
     gap: 18px;

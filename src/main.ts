@@ -4,6 +4,7 @@ import { listInputs } from './audio/devices';
 import { encodeWav } from './audio/wav';
 import { Waterfall } from './ui/waterfall';
 import { Scope } from './ui/scope';
+import { Band } from './ui/band';
 import type { Update } from './worklet/messages';
 
 const F_MIN = 200;
@@ -14,6 +15,24 @@ const READOUT_MS = 150;
 const UNDO_MS = 8000;
 // characters under this confidence show dimmed
 const LOW_CONF = 0.6;
+const DEVICE_KEY = 'cw.device';
+const FILTER_KEY = 'cw.filter';
+
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // private mode or storage off, settings just do not stick
+  }
+}
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -22,6 +41,8 @@ const runBtn = $<HTMLButtonElement>('run');
 const saveBtn = $<HTMLButtonElement>('save');
 const recordBtn = $<HTMLButtonElement>('record');
 const recordText = $<HTMLSpanElement>('recordText');
+const openBtn = $<HTMLButtonElement>('open');
+const fileInput = $<HTMLInputElement>('file');
 const stateEl = $<HTMLParagraphElement>('state');
 const stateText = $<HTMLSpanElement>('stateText');
 const toneLabel = $<HTMLElement>('toneLabel');
@@ -30,6 +51,8 @@ const wpmVal = $<HTMLElement>('wpmVal');
 const snrVal = $<HTMLElement>('snrVal');
 const status = $<HTMLParagraphElement>('status');
 const decodedEl = $<HTMLSpanElement>('decoded');
+const pendingEl = $<HTMLSpanElement>('pending');
+const filterChk = $<HTMLInputElement>('filter');
 const textBox = $<HTMLDivElement>('text');
 const cursor = $<HTMLSpanElement>('cursor');
 const empty = $<HTMLDivElement>('empty');
@@ -49,6 +72,20 @@ const levelText = $<HTMLParagraphElement>('levelText');
 
 const waterfall = new Waterfall($<HTMLCanvasElement>('waterfall'), F_MIN, F_MAX);
 const scope = new Scope($<HTMLCanvasElement>('scope'));
+const band = new Band(
+  {
+    lanes: $<HTMLUListElement>('lanes'),
+    lanesEmpty: $('lanesEmpty'),
+    heard: $<HTMLTableSectionElement>('heard'),
+    heardTable: $<HTMLTableElement>('heardTable'),
+    heardEmpty: $('heardEmpty'),
+    clearHeard: $<HTMLButtonElement>('clearHeard'),
+    markers: $('laneMarkers'),
+  },
+  F_MIN,
+  F_MAX,
+  (hz) => tuneTo(hz),
+);
 
 let engine: Engine | null = null;
 let running = false;
@@ -73,13 +110,19 @@ async function getEngine(): Promise<Engine> {
   if (!engine) {
     engine = await Engine.create();
     engine.onUpdate = onUpdate;
+    engine.send({ type: 'filter', on: filterChk.checked });
   }
   await engine.ctx.resume();
   return engine;
 }
 
 function onUpdate(u: Update) {
-  if (u.text) appendText(u.text, u.conf);
+  if (u.text) {
+    appendText(u.text, u.conf);
+    band.main(u.text, u.conf, u.tone);
+  }
+  if (pendingEl.textContent !== u.pending) pendingEl.textContent = u.pending;
+  band.lanesUpdate(u.lanes);
   scope.push(u.env, u.thr, u.key);
   if (u.key.length) keyDown = u.key[u.key.length - 1] === 1;
   stats = u;
@@ -95,6 +138,7 @@ function render() {
 function appendText(s: string, conf: number[]) {
   const atBottom = textBox.scrollHeight - textBox.scrollTop - textBox.clientHeight < 32;
   for (let i = 0; i < s.length; i++) {
+    if (s[i] === ' ' && (!decoded || decoded.endsWith(' '))) continue;
     const low = s[i] !== ' ' && (conf[i] ?? 1) < LOW_CONF;
     const last = decodedEl.lastChild;
     const lastLow = last instanceof HTMLElement;
@@ -105,8 +149,8 @@ function appendText(s: string, conf: number[]) {
       span.textContent = s[i];
       decodedEl.append(span);
     } else decodedEl.append(document.createTextNode(s[i]));
+    decoded += s[i];
   }
-  decoded += s;
   trimText();
   render();
   if (atBottom) textBox.scrollTop = textBox.scrollHeight;
@@ -174,12 +218,40 @@ function describeError(err: unknown): string {
   return `Could not open the input. ${err instanceof Error ? err.message : ''}`.trim();
 }
 
+// what is feeding the decoder right now
+let source: 'mic' | 'file' = 'mic';
+let fileName = '';
+
+async function openFile(file: File) {
+  status.hidden = true;
+  if (recording) await stopRecording();
+  try {
+    const e = await getEngine();
+    const buf = await e.decodeFile(file);
+    e.useBuffer(buf);
+    e.onEnded = () => {
+      stop();
+      savedMsg.textContent = `Finished ${fileName}`;
+    };
+  } catch {
+    showError(`Could not read ${file.name}. Try a WAV, MP3 or M4A file.`);
+    stop();
+    return;
+  }
+  source = 'file';
+  fileName = file.name;
+  setRunning(true);
+  savedMsg.textContent = `Playing ${fileName}`;
+}
+
 async function start() {
   status.hidden = true;
+  source = 'mic';
   try {
     const e = await getEngine();
     const id = await e.useMic(deviceSel.value || undefined);
     await fillDevices(id);
+    if (id) store(DEVICE_KEY, id);
   } catch (err) {
     showError(describeError(err));
     stop();
@@ -208,6 +280,8 @@ function setRunning(on: boolean) {
   drawCursor();
 
   if (!on) {
+    pendingEl.textContent = '';
+    band.reset();
     marker.hidden = true;
     rmsBar.style.width = '0%';
     peakTick.style.left = '0%';
@@ -312,6 +386,7 @@ function loop() {
     updateReadouts();
     lastReadout = now;
   }
+  band.render(now);
   raf = requestAnimationFrame(loop);
 }
 
@@ -332,6 +407,9 @@ async function storeWav(samples: Float32Array, sampleRate: number) {
   const blob = encodeWav(samples, sampleRate);
   const secs = Math.round(samples.length / sampleRate);
   try {
+    // only the local dev server can write into the project, the hosted
+    // site always downloads
+    if (!import.meta.env.DEV) throw new Error('not dev');
     const res = await fetch(`/api/samples?name=${name}`, { method: 'POST', body: blob });
     if (!res.ok) throw new Error(String(res.status));
     const { path } = (await res.json()) as { path: string };
@@ -363,7 +441,8 @@ function showRecordTime() {
 
 // one click: opens the input if it is not already running and starts recording
 async function startRecording() {
-  if (!running) await start();
+  // recording is for the radio, so a file playing gets swapped for the mic
+  if (!running || source === 'file') await start();
   if (!running || !engine) return;
   engine.record();
   recording = true;
@@ -384,6 +463,34 @@ async function stopRecording() {
   const samples = await engine.stopRecord();
   await storeWav(samples, engine.sampleRate);
 }
+
+openBtn.addEventListener('click', () => fileInput.click());
+
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files?.[0];
+  if (f) void openFile(f);
+  fileInput.value = '';
+});
+
+// drop a recording anywhere on the page
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => {
+  if (!e.dataTransfer?.types.includes('Files')) return;
+  dragDepth++;
+  document.body.classList.add('dragging');
+});
+window.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) document.body.classList.remove('dragging');
+});
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove('dragging');
+  const f = e.dataTransfer?.files[0];
+  if (f) void openFile(f);
+});
 
 runBtn.addEventListener('click', () => {
   if (running) stop();
@@ -415,6 +522,11 @@ fall.addEventListener('keydown', (e) => {
 });
 
 autoBtn.addEventListener('click', () => engine?.send({ type: 'tone', hz: null }));
+
+filterChk.addEventListener('change', () => {
+  store(FILTER_KEY, filterChk.checked ? '1' : '0');
+  engine?.send({ type: 'filter', on: filterChk.checked });
+});
 
 copyBtn.addEventListener('click', async () => {
   try {
@@ -463,5 +575,6 @@ if (!navigator.mediaDevices?.getUserMedia) {
   runBtn.disabled = true;
 } else {
   // labels only show once permission was granted before, fill what we can
-  void fillDevices();
+  void fillDevices(stored(DEVICE_KEY) ?? undefined);
+  filterChk.checked = stored(FILTER_KEY) !== '0';
 }

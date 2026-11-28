@@ -5,6 +5,15 @@ const SWITCH_RATIO = 4; // a new peak has to be 6 dB over the current one
 const SWITCH_FRAMES = 6; // and stay there for about half a second
 const SMOOTH = 0.3;
 const NOISE_CAL = 1.07;
+// noise is measured this far either side of a tone, mic audio is far from
+// flat so the band wide median is no good near the low end
+const LOCAL_HZ = 200;
+// and skipping this close in, so the signal itself does not count
+const LOCAL_SKIP_HZ = 40;
+// a peak has to be this far over the local noise to count as a station
+const PEAK_SNR_DB = 15;
+// and this far from any stronger peak, closer is that station's keying skirt
+const PEAK_SPACING_HZ = 80;
 // frames of raw bin power kept to tell keyed signals from steady carriers
 const HISTORY = 36;
 // a keyed signal swings at least this much between its loud and quiet frames.
@@ -26,6 +35,8 @@ export class ToneFinder {
   tone: number | null = null;
   auto = true;
   snrDb = 0;
+  // every keyed signal seen on the last frame, strongest first
+  peaks: { hz: number; snrDb: number }[] = [];
   // white noise variance that would give the noise floor seen near the tone
   noiseVar = 0;
 
@@ -51,6 +62,7 @@ export class ToneFinder {
   private carrierCount = 0;
   private sortBuf = new Float32Array(HISTORY);
   private noiseMedian = 0;
+  private localBuf = new Float64Array(64);
 
   constructor(sampleRate: number, minHz = 300, maxHz = 1200) {
     let n = 1024;
@@ -84,6 +96,7 @@ export class ToneFinder {
     this.switchCount = 0;
     this.snrDb = 0;
     this.noiseVar = 0;
+    this.peaks = [];
     if (this.auto) this.tone = null;
   }
 
@@ -130,7 +143,21 @@ export class ToneFinder {
     this.scratch.sort();
     this.noiseMedian = this.scratch[this.scratch.length >> 1];
 
-    // strongest bin that is actually keying
+    // every keyed station on the band for the skimmer, strongest first.
+    // measured against the noise right around each one
+    const found: { k: number; snr: number }[] = [];
+    for (let k = this.lo; k <= this.hi; k++) {
+      if (avg[k] < avg[k - 1] || avg[k] < avg[k + 1] || avg[k] < avg[k - 2] || avg[k] < avg[k + 2]) continue;
+      const snr = 10 * Math.log10(Math.max(avg[k], 1e-30) / (this.localNoise(k) + 1e-30));
+      if (snr < PEAK_SNR_DB) continue;
+      if (this.measure(k) !== 'keyed') continue;
+      found.push({ k, snr });
+    }
+    found.sort((p, q) => avg[q.k] - avg[p.k]);
+    const kept: typeof found = [];
+    const spacing = PEAK_SPACING_HZ / this.binHz;
+    for (const f of found) if (kept.every((o) => Math.abs(o.k - f.k) >= spacing)) kept.push(f);
+    this.peaks = kept.map((f) => ({ hz: this.interp(f.k), snrDb: f.snr }));
     let best = -1;
     for (let k = this.lo; k <= this.hi; k++) {
       if (best >= 0 && avg[k] <= avg[best]) continue;
@@ -141,8 +168,11 @@ export class ToneFinder {
 
     const noise = this.noiseMedian;
     if (!(noise > 0)) return false;
-    // hann window power gain is 0.375 n, NOISE_CAL corrects median vs mean
-    this.noiseVar = (noise * NOISE_CAL) / (0.375 * this.n);
+    // squelch reference: noise right around the tone being followed, or the
+    // whole band before anything is locked. hann window power gain is
+    // 0.375 n, NOISE_CAL corrects median vs mean
+    const ref = this.tone === null ? noise : this.localNoise(Math.round(this.tone / this.binHz));
+    this.noiseVar = (ref * NOISE_CAL) / (0.375 * this.n);
 
     const db = (p: number) => 10 * Math.log10(Math.max(p, 1e-30) / noise);
     const peakDb = best >= 0 ? db(avg[best]) : 0;
@@ -183,14 +213,16 @@ export class ToneFinder {
       this.switchCount = 0;
       return false;
     }
-    if (Math.abs(best - cur) <= 2) {
+    // the same station drifting or being tuned slowly. kept to one bin so it
+    // does not slide over onto a caller sitting 30 Hz away
+    if (Math.abs(best - cur) <= 1) {
       this.tone += (this.interp(best) - this.tone) * 0.25;
       this.switchCount = 0;
       return false;
     }
 
     if (peakDb > LOCK_SNR_DB && avg[best] > curPow * SWITCH_RATIO) {
-      if (Math.abs(best - this.switchBin) <= 2) this.switchCount++;
+      if (Math.abs(best - this.switchBin) <= 1) this.switchCount++;
       else {
         this.switchBin = best;
         this.switchCount = 1;
@@ -204,6 +236,20 @@ export class ToneFinder {
       this.switchCount = 0;
     }
     return false;
+  }
+
+  // median smoothed power either side of bin k, skipping the signal itself
+  private localNoise(k: number): number {
+    const span = Math.round(LOCAL_HZ / this.binHz);
+    const skip = Math.round(LOCAL_SKIP_HZ / this.binHz);
+    let n = 0;
+    for (let b = k - span; b <= k + span; b++) {
+      if (Math.abs(b - k) <= skip || b < this.calcLo || b > this.calcHi) continue;
+      if (n < this.localBuf.length) this.localBuf[n++] = this.avg[b];
+    }
+    if (!n) return this.noiseMedian;
+    const v = this.localBuf.subarray(0, n).sort();
+    return v[n >> 1];
   }
 
   // keyed: goes on and off like CW, loud frames well over quiet ones and

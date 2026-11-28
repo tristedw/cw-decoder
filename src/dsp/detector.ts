@@ -3,8 +3,12 @@ const MAX_LEN = 64;
 export const SIDE_HZ = 200;
 
 class Channel {
-  w = 0;
-  phase = 0;
+  // oscillator as a unit phasor rotated a step each sample, much cheaper
+  // than cos and sin per sample with several decoders running
+  c = 1;
+  s = 0;
+  stepC = 1;
+  stepS = 0;
   accI = 0;
   accQ = 0;
   ringI = new Float64Array(MAX_LEN);
@@ -29,11 +33,18 @@ class Channel {
 // Does the same at SIDE_HZ either side of the tone. CW is narrow so those
 // stay at the noise floor while the tone keys. Clicks, taps and other
 // broadband junk light up all three at once, which is how they get told apart.
+//
+// Two more channels sit right next to the tone, at the boxcar's first null.
+// Our own signal falls in their null, so they only light up for a different
+// station close by. When one of them is louder than the tone, what the tone
+// channel hears is that station leaking in.
 export class ToneDetector {
   readonly hop: number;
   readonly frameMs: number;
 
-  private ch = [new Channel(), new Channel(), new Channel()];
+  // tone, far side low, far side high, near low, near high
+  private ch = [new Channel(), new Channel(), new Channel(), new Channel(), new Channel()];
+  private hz = 600;
   private count = 0;
   private head = 0;
   private len = 8;
@@ -48,11 +59,27 @@ export class ToneDetector {
     this.setFreq(hz);
   }
 
+  // distance to the boxcar's first null, kept to a sensible range
+  get nearHz() {
+    const secs = (this.len * this.hop) / this.sampleRate;
+    return Math.min(90, Math.max(35, 1 / secs));
+  }
+
   setFreq(hz: number) {
+    this.hz = hz;
     const k = (2 * Math.PI) / this.sampleRate;
-    this.ch[0].w = k * hz;
-    this.ch[1].w = k * Math.max(50, hz - SIDE_HZ);
-    this.ch[2].w = k * (hz + SIDE_HZ);
+    const near = this.nearHz;
+    const ws = [
+      k * hz,
+      k * Math.max(50, hz - SIDE_HZ),
+      k * (hz + SIDE_HZ),
+      k * Math.max(50, hz - near),
+      k * (hz + near),
+    ];
+    this.ch.forEach((c, i) => {
+      c.stepC = Math.cos(ws[i]);
+      c.stepS = Math.sin(ws[i]);
+    });
   }
 
   get length() {
@@ -64,6 +91,7 @@ export class ToneDetector {
     if (n === this.len) return;
     this.len = n;
     this.resum();
+    this.setFreq(this.hz);
   }
 
   reset() {
@@ -86,20 +114,27 @@ export class ToneDetector {
     this.sinceResum = 0;
   }
 
-  // out gets the tone magnitude and the two side magnitudes
-  process(x: Float32Array, out: (mag: number, lo: number, hi: number) => void) {
-    const TWO_PI = 2 * Math.PI;
-    const [a, b, c] = this.ch;
+  // out gets the tone magnitude, the two far side magnitudes and the louder
+  // of the two near ones
+  process(x: Float32Array, out: (mag: number, lo: number, hi: number, near: number) => void) {
+    const [a, b, c, d, e] = this.ch;
     for (let i = 0; i < x.length; i++) {
-      const s = x[i];
+      const v = x[i];
       for (const ch of this.ch) {
-        ch.accI += s * Math.cos(ch.phase);
-        ch.accQ -= s * Math.sin(ch.phase);
-        ch.phase += ch.w;
-        if (ch.phase > TWO_PI) ch.phase -= TWO_PI;
+        ch.accI += v * ch.c;
+        ch.accQ -= v * ch.s;
+        const nc = ch.c * ch.stepC - ch.s * ch.stepS;
+        ch.s = ch.s * ch.stepC + ch.c * ch.stepS;
+        ch.c = nc;
       }
       if (++this.count < this.hop) continue;
       this.count = 0;
+      // pull the phasors back to unit length so rounding never builds up
+      for (const ch of this.ch) {
+        const g = 1.5 - 0.5 * (ch.c * ch.c + ch.s * ch.s);
+        ch.c *= g;
+        ch.s *= g;
+      }
 
       this.head = (this.head + 1) % MAX_LEN;
       const old = (this.head - this.len + MAX_LEN) % MAX_LEN;
@@ -116,7 +151,7 @@ export class ToneDetector {
       if (++this.sinceResum > 4096) this.resum();
 
       const n = this.len;
-      out(mag(a, n), mag(b, n), mag(c, n));
+      out(mag(a, n), mag(b, n), mag(c, n), Math.max(mag(d, n), mag(e, n)));
     }
   }
 }
