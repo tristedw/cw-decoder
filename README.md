@@ -11,7 +11,7 @@ Made by Tristan Edwards, VE7TXK.
 - **Copies the strongest station** and shows it big, with the dits and dahs of the letter coming in drawn live.
 - **Decodes the whole band at once.** Every other keyed signal gets its own lane with its tone, speed and text. Click a lane to follow that station.
 - **Follows contest pileups.** Works out who is running from CQ TEST, then logs each QSO as it happens: the caller, the exchange each way (cut numbers like TT1 included), dupes, the stations still calling, and the QSO rate. Export the log as ADIF for logging software or as CSV.
-- **Heard list.** Every callsign copied, with country, how many times and when. Click one to see every QSO it was part of, or look it up on QRZ. Calls that came through with the start clipped off (E7NW, XE7NW) get folded into the full call once it is copied cleanly.
+- **Heard list.** Every callsign copied, with country, how sure it is that the call is real (it builds up with every clean copy), how many times and when. Click one to see every QSO it was part of, or look it up on QRZ. Calls that came through with the start clipped off (E7NW, XE7NW) get folded into the full call once it is copied cleanly.
 - **Labels the waterfall.** Calls show up on the spectrum at the tone they were copied on, like a skimmer. Click a label to follow that station.
 - **Beam headings.** Put in your grid square and each call gets a heading and distance.
 - **Watch list.** Flag calls or prefixes (VE7NW, 9Y4\*) and new countries as they come in, with an optional chirp and a notification when the tab is in the background.
@@ -72,6 +72,8 @@ npm run build                     # static build in dist/
 ```
 
 On the dev server, recordings save straight into `samples/`. Everywhere else they download.
+
+`samples/cw-20261128-151141.wav` is a real clip off the air, WH7T running a CQ WW pileup, picked up by holding headphones up to a laptop mic. Drop it on the page or run `npm run decode` on it to see what the decoder makes of it.
 
 ## Stack
 

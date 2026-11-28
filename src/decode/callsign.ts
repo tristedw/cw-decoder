@@ -15,9 +15,10 @@ export function isCallsign(word: string): boolean {
 export class WordSplitter {
   private word = '';
   private sure = true;
+  private confSum = 0;
 
   constructor(
-    private onWord: (word: string, sure: boolean) => void,
+    private onWord: (word: string, sure: boolean, conf: number) => void,
     private minConf = 0.6,
   ) {}
 
@@ -28,15 +29,18 @@ export class WordSplitter {
         this.finish();
         continue;
       }
+      const c = conf[i] ?? 1;
       this.word += ch;
-      if ((conf[i] ?? 1) < this.minConf) this.sure = false;
+      this.confSum += c;
+      if (c < this.minConf) this.sure = false;
     }
   }
 
   finish() {
-    if (this.word) this.onWord(this.word, this.sure);
+    if (this.word) this.onWord(this.word, this.sure, this.confSum / this.word.length);
     this.word = '';
     this.sure = true;
+    this.confSum = 0;
   }
 }
 

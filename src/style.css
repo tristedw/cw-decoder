@@ -1154,3 +1154,21 @@ button.link {
     width: calc(100% - 24px);
   }
 }
+
+/* how sure a heard call is */
+
+.grid .conf {
+  font-variant-numeric: tabular-nums;
+}
+
+.grid .conf.hi {
+  color: var(--text);
+}
+
+.grid .conf.mid {
+  color: var(--dim);
+}
+
+.grid .conf.lo {
+  color: var(--faint);
+}

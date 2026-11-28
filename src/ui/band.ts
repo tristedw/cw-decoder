@@ -7,7 +7,8 @@ import type { Prefs } from './settings';
 import type { Hit } from './alerts';
 
 type LaneState = { id: number; tone: number; wpm: number; learning: boolean; text: string };
-type Heard = { call: string; count: number; tone: number; last: number };
+// conf is how sure we are the call is real, built up over every copy
+type Heard = { call: string; count: number; tone: number; last: number; conf: number };
 type Tab = 'band' | 'heard' | 'log';
 
 const LANE_TEXT = 200;
@@ -16,6 +17,9 @@ const LOG_ROWS = 200;
 // calls stay labelled on the waterfall this long after they were last copied
 const LABEL_MS = 45000;
 const LABEL_ROWS = 2;
+// one copy alone never reads as certain, a call has to come through again
+const COPY_WEIGHT = 0.85;
+const MAX_CONF = 0.99;
 const SAME_TONE_HZ = 30;
 
 function ago(ms: number): string {
@@ -66,7 +70,7 @@ export class Band {
   private countries = new Set<string>();
   private tracker = new ContestTracker(() => (this.dirty = true));
   private filterCall: string | null = null;
-  private tab: Tab = 'band';
+  private tab: Tab = 'heard';
   private lastRender = 0;
   private dirty = true;
 
@@ -112,6 +116,7 @@ export class Band {
       if (t) {
         t.count += h.count;
         t.last = Math.max(t.last, h.last);
+        t.conf = Math.min(MAX_CONF, 1 - (1 - t.conf) * (1 - h.conf));
       } else this.heard.set(to, { ...h, call: to });
       if (this.filterCall === from) this.filterCall = to;
       this.dirty = true;
@@ -137,7 +142,7 @@ export class Band {
     }
     $('tablist').addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      const order: Tab[] = ['band', 'heard', 'log'];
+      const order: Tab[] = ['heard', 'band', 'log'];
       const i = order.indexOf(this.tab);
       const next = order[(i + (e.key === 'ArrowRight' ? 1 : order.length - 1)) % order.length];
       this.setTab(next);
@@ -237,20 +242,20 @@ export class Band {
     this.tones.set(key, tone);
     let s = this.splitters.get(key);
     if (!s) {
-      s = new WordSplitter((word, sure) => {
+      s = new WordSplitter((word, sure, conf) => {
         const t = this.tones.get(key) ?? tone;
         // the contest log takes unsure words too, an exchange is often
         // just good enough. it also fixes calls with the start clipped off
         this.tracker.push({ text: word, tone: t, time: Date.now(), sure });
         const call = this.tracker.book.fix(word, false);
-        if (sure && call) this.addCall(call, t);
+        if (sure && call) this.addCall(call, t, conf);
       });
       this.splitters.set(key, s);
     }
     s.push(text, conf);
   }
 
-  private addCall(call: string, tone: number) {
+  private addCall(call: string, tone: number, conf: number) {
     const country = countryOf(call);
     if (country && !this.countries.has(country)) {
       // the first call ever copied does not count as a new one, nothing to compare to
@@ -258,8 +263,10 @@ export class Band {
       this.countries.add(country);
     }
     if (this.prefs.watchList().some((re) => re.test(call))) this.onHit({ call, country, tone, why: 'watch' });
-    const h = this.heard.get(call) ?? { call, count: 0, tone, last: 0 };
+    const h = this.heard.get(call) ?? { call, count: 0, tone, last: 0, conf: 0 };
     h.count++;
+    // each clean copy is more evidence, two decent ones beat one great one
+    h.conf = Math.min(MAX_CONF, 1 - (1 - h.conf) * (1 - conf * COPY_WEIGHT));
     h.tone = tone;
     h.last = Date.now();
     this.heard.set(call, h);
@@ -364,7 +371,10 @@ export class Band {
         const where = el('td', 'country', countryOf(h.call) ?? '');
         const b = beam(h.call, home);
         if (b) where.append(el('span', 'beam', b));
-        tr.append(call, where, el('td', undefined, String(h.count)), el('td', undefined, ago(now - h.last)));
+        const pct = Math.round(h.conf * 100);
+        const conf = el('td', `conf ${pct >= 80 ? 'hi' : pct >= 60 ? 'mid' : 'lo'}`, `${pct}%`);
+        conf.title = `${pct}% sure this call is real, from ${h.count} cop${h.count === 1 ? 'y' : 'ies'}`;
+        tr.append(call, where, conf, el('td', undefined, String(h.count)), el('td', undefined, ago(now - h.last)));
         return tr;
       }),
     );

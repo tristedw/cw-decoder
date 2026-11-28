@@ -89,20 +89,20 @@
 
         <aside class="band" aria-label="Band activity">
           <div id="tablist" class="tabs" role="tablist" aria-label="Band activity">
-            <button id="tab-band" type="button" role="tab" aria-selected="true" aria-controls="panel-band">Band</button>
-            <button id="tab-heard" type="button" role="tab" aria-selected="false" aria-controls="panel-heard" tabindex="-1">Heard <span id="heardCount" class="count"></span></button>
+            <button id="tab-heard" type="button" role="tab" aria-selected="true" aria-controls="panel-heard">Heard <span id="heardCount" class="count"></span></button>
+            <button id="tab-band" type="button" role="tab" aria-selected="false" aria-controls="panel-band" tabindex="-1">Band</button>
             <button id="tab-log" type="button" role="tab" aria-selected="false" aria-controls="panel-log" tabindex="-1">Log <span id="logCount" class="count"></span></button>
           </div>
 
-          <section id="panel-band" class="panel-body" role="tabpanel" aria-labelledby="tab-band">
+          <section id="panel-band" class="panel-body" role="tabpanel" aria-labelledby="tab-band" hidden>
             <ul id="lanes" class="lanes"></ul>
             <p id="lanesEmpty" class="side-empty">Other stations show up here. Click one to follow it.</p>
           </section>
 
-          <section id="panel-heard" class="panel-body" role="tabpanel" aria-labelledby="tab-heard" hidden>
+          <section id="panel-heard" class="panel-body" role="tabpanel" aria-labelledby="tab-heard">
             <table id="heardTable" class="grid" hidden>
               <thead>
-                <tr><th scope="col">Call</th><th scope="col">Country</th><th scope="col">Times</th><th scope="col">Last</th></tr>
+                <tr><th scope="col">Call</th><th scope="col">Country</th><th scope="col" title="How sure the call is real">Sure</th><th scope="col">Times</th><th scope="col">Last</th></tr>
               </thead>
               <tbody id="heard"></tbody>
             </table>
