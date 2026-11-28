@@ -4,7 +4,7 @@ import { Slicer } from '../dsp/slicer';
 import { MorseTimer } from './timing';
 
 // audio kept from before the tone locks, so the start of the signal is there
-const PREROLL_S = 1.2;
+const PREROLL_S = 2.5;
 // give up on learning a speed after this long and start the recording over
 const MAX_LEARN_S = 20;
 // squelch looks at envelope energy over a window centered on the frame being
@@ -23,6 +23,11 @@ const SIDE_RATIO = 2.5;
 // tone has to beat the near channels by this much, otherwise it is another
 // station close by leaking in
 const NEAR_RATIO = 0.6;
+// after jumping to a new station, the one just left gets its own channel.
+// the tone has to beat it by this much, otherwise it is that station leaking
+const AVOID_RATIO = 1.1;
+// only stations this close leak in enough to matter
+const AVOID_WITHIN_HZ = 160;
 // boxcar length once the speed is known, in units
 const FILTER_UNITS = 0.55;
 
@@ -113,6 +118,7 @@ export class CwDecoder {
   private delay = new Float32Array(DELAY_FRAMES);
   private sideDelay = new Float32Array(DELAY_FRAMES);
   private nearDelay = new Float32Array(DELAY_FRAMES);
+  private avoidDelay = new Float32Array(DELAY_FRAMES);
   private delayPos = 0;
   private delayFill = 0;
   private energy = new Float64Array(WINDOW_FRAMES);
@@ -141,9 +147,15 @@ export class CwDecoder {
 
   process(x: Float32Array) {
     let preroll: Float32Array | null = null;
+    const before = this.finder.tone;
     if (this.finder.push(x)) {
       preroll = this.history.read();
       this.retune();
+      // a run station and its callers usually sit close together and take
+      // turns. keep the one just left out of the new one
+      const now = this.finder.tone;
+      const close = before !== null && now !== null && Math.abs(now - before) < AVOID_WITHIN_HZ;
+      this.detector.setAvoid(close ? before : null);
     }
     this.history.write(x);
     if (this.timer.acquiring) this.record(x);
@@ -177,6 +189,7 @@ export class CwDecoder {
   setTone(hz: number | null) {
     if (hz === null) this.finder.setAuto();
     else this.finder.setManual(hz);
+    this.detector.setAvoid(null);
     this.retune();
   }
 
@@ -237,6 +250,7 @@ export class CwDecoder {
     this.delay.fill(0);
     this.sideDelay.fill(0);
     this.nearDelay.fill(0);
+    this.avoidDelay.fill(0);
     this.delayPos = 0;
     this.delayFill = 0;
     this.energy.fill(0);
@@ -259,7 +273,7 @@ export class CwDecoder {
     this.heldSpace = 0;
   }
 
-  private onMag = (input: number, lo: number, hi: number, nearIn: number) => {
+  private onMag = (input: number, lo: number, hi: number, nearIn: number, avoidIn: number) => {
     // speed just got learned, the rest of this block gets handled in the rerun
     if (this.rerunDue) return;
     const frameMs = this.detector.frameMs;
@@ -273,9 +287,11 @@ export class CwDecoder {
     const m = this.delay[this.delayPos];
     const side = this.sideDelay[this.delayPos];
     const near = this.nearDelay[this.delayPos];
+    const avoid = this.avoidDelay[this.delayPos];
     this.delay[this.delayPos] = input;
     this.sideDelay[this.delayPos] = Math.min(lo, hi);
     this.nearDelay[this.delayPos] = nearIn;
+    this.avoidDelay[this.delayPos] = avoidIn;
     this.delayPos = (this.delayPos + 1) % DELAY_FRAMES;
     if (this.delayFill < DELAY_FRAMES) {
       this.delayFill++;
@@ -293,7 +309,7 @@ export class CwDecoder {
     this.open = this.frame < this.openUntil;
 
     const noiseMean = Math.sqrt((Math.PI * this.finder.noiseVar) / samples);
-    const minOn = Math.max(noiseMean * NOISE_FLOOR, side * SIDE_RATIO, near * NEAR_RATIO);
+    const minOn = Math.max(noiseMean * NOISE_FLOOR, side * SIDE_RATIO, near * NEAR_RATIO, avoid * AVOID_RATIO);
     const raw = this.slicer.update(m, this.open, minOn, noiseMean);
 
     // a state change has to hold for a bit before it counts, then the edge

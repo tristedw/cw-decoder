@@ -42,9 +42,10 @@ export class ToneDetector {
   readonly hop: number;
   readonly frameMs: number;
 
-  // tone, far side low, far side high, near low, near high
-  private ch = [new Channel(), new Channel(), new Channel(), new Channel(), new Channel()];
+  // tone, far side low, far side high, near low, near high, avoid
+  private ch = [new Channel(), new Channel(), new Channel(), new Channel(), new Channel(), new Channel()];
   private hz = 600;
+  private avoidHz: number | null = null;
   private count = 0;
   private head = 0;
   private len = 8;
@@ -75,11 +76,19 @@ export class ToneDetector {
       k * (hz + SIDE_HZ),
       k * Math.max(50, hz - near),
       k * (hz + near),
+      k * (this.avoidHz ?? hz),
     ];
     this.ch.forEach((c, i) => {
       c.stepC = Math.cos(ws[i]);
       c.stepS = Math.sin(ws[i]);
     });
+  }
+
+  // a station close by to keep out, usually the one just followed. its
+  // channel sits right on it, so anything it is louder on is its leak
+  setAvoid(hz: number | null) {
+    this.avoidHz = hz;
+    this.setFreq(this.hz);
   }
 
   get length() {
@@ -114,10 +123,10 @@ export class ToneDetector {
     this.sinceResum = 0;
   }
 
-  // out gets the tone magnitude, the two far side magnitudes and the louder
-  // of the two near ones
-  process(x: Float32Array, out: (mag: number, lo: number, hi: number, near: number) => void) {
-    const [a, b, c, d, e] = this.ch;
+  // out gets the tone magnitude, the two far side magnitudes, the louder of
+  // the two near ones and the avoid channel, 0 when nothing is being avoided
+  process(x: Float32Array, out: (mag: number, lo: number, hi: number, near: number, avoid: number) => void) {
+    const [a, b, c, d, e, f] = this.ch;
     for (let i = 0; i < x.length; i++) {
       const v = x[i];
       for (const ch of this.ch) {
@@ -151,7 +160,7 @@ export class ToneDetector {
       if (++this.sinceResum > 4096) this.resum();
 
       const n = this.len;
-      out(mag(a, n), mag(b, n), mag(c, n), Math.max(mag(d, n), mag(e, n)));
+      out(mag(a, n), mag(b, n), mag(c, n), Math.max(mag(d, n), mag(e, n)), this.avoidHz === null ? 0 : mag(f, n));
     }
   }
 }

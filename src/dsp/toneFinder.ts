@@ -2,7 +2,7 @@ import { FFT } from './fft';
 
 const LOCK_SNR_DB = 12;
 const SWITCH_RATIO = 4; // a new peak has to be 6 dB over the current one
-const SWITCH_FRAMES = 6; // and stay there for about half a second
+const SWITCH_FRAMES = 4; // and stay there for about a third of a second
 const SMOOTH = 0.3;
 const NOISE_CAL = 1.07;
 // noise is measured this far either side of a tone, mic audio is far from

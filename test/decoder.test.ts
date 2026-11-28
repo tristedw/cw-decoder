@@ -98,3 +98,26 @@ describe('real world conditions', () => {
     expect(clean(decode(synthCw(QSO, { tone: 820, tailS: 2 }), 48000, 820))).toBe(QSO);
   });
 });
+
+describe('handing off between stations', () => {
+  // a loud run station signs off and a weaker caller starts right away, 47 Hz
+  // up. the caller's first letter used to get eaten in the switch
+  function mix(parts: { x: Float32Array; at: number }[]) {
+    const n = Math.max(...parts.map((p) => p.at + p.x.length));
+    const out = new Float32Array(n);
+    for (const p of parts) for (let i = 0; i < p.x.length; i++) out[p.at + i] += p.x[i];
+    return out;
+  }
+
+  it('keeps the start of a caller right after the run station', () => {
+    let ok = 0;
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const run = synthCw('CQ TEST TI8X', { wpm: 30, tone: 600, amplitude: 0.4, snrDb: 12, leadS: 0.6, tailS: 0, seed });
+      const call = synthCw('VE7NW VE7NW', { wpm: 28, tone: 647, amplitude: 0.15, leadS: 0, tailS: 2, seed: seed + 10 });
+      const gap = Math.round(48000 * (0.05 + 0.04 * seed));
+      const got = decode(mix([{ x: run, at: 0 }, { x: call, at: run.length + gap }]));
+      if ((got.split('TI8X')[1] ?? '').trim().split(' ')[0] === 'VE7NW') ok++;
+    }
+    expect(ok).toBeGreaterThanOrEqual(5);
+  });
+});

@@ -15,6 +15,8 @@ const MIN_DIT = 20;
 const MAX_DIT = 240;
 // a word this long with no gap is junk running together, commit it anyway
 const MAX_WORD = 16;
+// marks this much shorter than a dit are noise once the speed is known
+const BLIP_DITS = 0.5;
 
 function clampDit(ms: number) {
   return Math.min(MAX_DIT, Math.max(MIN_DIT, ms));
@@ -171,6 +173,8 @@ export class MorseTimer {
       this.clearChar();
       return;
     }
+    // way under a dit once the speed is known, a blip and not an element
+    if (this.isBlip(ms)) return;
     this.els.push({ ms, q: quality });
     this.charDone = false;
   }
@@ -214,8 +218,12 @@ export class MorseTimer {
     this.emit(s, conf);
   }
 
+  private isBlip(ms: number) {
+    return !this.acquiring && ms < BLIP_DITS * this.dit;
+  }
+
   private learnMark(ms: number) {
-    if (this.isCarrier(ms)) return;
+    if (this.isCarrier(ms) || this.isBlip(ms)) return;
     this.marks.push(ms);
     if (this.marks.length > WINDOW) this.marks.shift();
     this.estimate();
@@ -252,6 +260,10 @@ export class MorseTimer {
       .sort((x, y) => x - y);
     const n = logs.length;
     if (!n) return;
+    // right after learning the window starts over. hold the learned speed
+    // until a few marks are in, a couple of stray blips at the start of the
+    // rerun would otherwise set the speed on their own
+    if (!this.acquiring && n < 4) return;
     let c1 = logs[0];
     let c2 = logs[n - 1];
     let split = false;

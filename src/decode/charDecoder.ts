@@ -75,7 +75,7 @@ const NOISE_LETTERS = new Set(['E', 'I', 'T', 'S', 'H', 'N', 'A', 'M']);
 // short that is not on the list is more likely noise than a real word
 const KNOWN = new Set([
   'TU', 'CQ', 'DE', 'UR', 'OM', 'ES', 'GM', 'GA', 'GE', 'FB', 'HI', 'DX', 'OK', 'NR', 'RR', 'ID', 'HW',
-  'AA', 'NA', 'SS', 'BK', 'WX', 'HR', 'GL', 'EE', 'TT', 'QRZ', 'TNX', 'TKS', 'RST', 'QTH', 'AGN', 'PSE',
+  'AA', 'NA', 'SS', 'BK', 'WX', 'HR', 'GL', 'TT', 'QRZ', 'TNX', 'TKS', 'RST', 'QTH', 'AGN', 'PSE',
   'QSL', 'QSO', 'QRP', 'ANT', 'PWR', 'SRI', 'CUL', 'NAME', 'TEST', 'THE', '5NN', '599', '73', '88', '72',
 ]);
 
