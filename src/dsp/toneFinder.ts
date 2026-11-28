@@ -5,6 +5,18 @@ const SWITCH_RATIO = 4; // a new peak has to be 6 dB over the current one
 const SWITCH_FRAMES = 6; // and stay there for about half a second
 const SMOOTH = 0.3;
 const NOISE_CAL = 1.07;
+// frames of raw bin power kept to tell keyed signals from steady carriers
+const HISTORY = 36;
+// a keyed signal swings at least this much between its loud and quiet frames.
+// a steady carrier or birdie barely moves
+const MIN_SWING_DB = 8;
+// keyed CW drops to the noise floor between elements, its quiet frames sit
+// near the floor. a carrier never does, even one wobbling from the mic path
+const MAX_QUIET_DB = 2;
+// a carrier wobbling through the mic path still swings less than this
+const CARRIER_SWING_DB = 20;
+// frames a locked tone can look like a steady carrier before it is dropped
+const CARRIER_FRAMES = 24;
 
 // Finds the CW tone in the audio and holds onto it. Works on ~85 ms FFT
 // frames with the bin powers smoothed over a few frames, since CW is only
@@ -33,6 +45,12 @@ export class ToneFinder {
   private lockCount = 0;
   private switchCount = 0;
   private switchBin = -1;
+  private hist: Float32Array;
+  private histPos = 0;
+  private histFill = 0;
+  private carrierCount = 0;
+  private sortBuf = new Float32Array(HISTORY);
+  private noiseMedian = 0;
 
   constructor(sampleRate: number, minHz = 300, maxHz = 1200) {
     let n = 1024;
@@ -52,10 +70,15 @@ export class ToneFinder {
     this.calcLo = Math.max(2, Math.floor(150 / this.binHz));
     this.calcHi = Math.min(n / 2 - 3, Math.ceil(1500 / this.binHz));
     this.scratch = new Float64Array(this.hi - this.lo + 1);
+    this.hist = new Float32Array((n / 2) * HISTORY);
   }
 
   reset() {
     this.avg.fill(0);
+    this.hist.fill(0);
+    this.histPos = 0;
+    this.histFill = 0;
+    this.carrierCount = 0;
     this.pos = 0;
     this.lockCount = 0;
     this.switchCount = 0;
@@ -98,24 +121,35 @@ export class ToneFinder {
     for (let k = this.calcLo - 1; k <= this.calcHi + 1; k++) {
       const p = re[k] * re[k] + im[k] * im[k];
       avg[k] += (p - avg[k]) * SMOOTH;
+      this.hist[k * HISTORY + this.histPos] = p;
     }
-
-    let best = this.lo;
-    for (let k = this.lo + 1; k <= this.hi; k++) if (avg[k] > avg[best]) best = k;
+    this.histPos = (this.histPos + 1) % HISTORY;
+    if (this.histFill < HISTORY) this.histFill++;
 
     for (let k = this.lo; k <= this.hi; k++) this.scratch[k - this.lo] = avg[k];
     this.scratch.sort();
-    const noise = this.scratch[this.scratch.length >> 1];
+    this.noiseMedian = this.scratch[this.scratch.length >> 1];
+
+    // strongest bin that is actually keying
+    let best = -1;
+    for (let k = this.lo; k <= this.hi; k++) {
+      if (best >= 0 && avg[k] <= avg[best]) continue;
+      if (avg[k] < avg[k - 1] || avg[k] < avg[k + 1]) continue;
+      if (this.measure(k) !== 'keyed') continue;
+      best = k;
+    }
+
+    const noise = this.noiseMedian;
     if (!(noise > 0)) return false;
     // hann window power gain is 0.375 n, NOISE_CAL corrects median vs mean
     this.noiseVar = (noise * NOISE_CAL) / (0.375 * this.n);
 
     const db = (p: number) => 10 * Math.log10(Math.max(p, 1e-30) / noise);
-    const peakDb = db(avg[best]);
+    const peakDb = best >= 0 ? db(avg[best]) : 0;
 
     if (this.tone === null) {
       this.snrDb = peakDb;
-      if (peakDb > LOCK_SNR_DB) {
+      if (best >= 0 && peakDb > LOCK_SNR_DB) {
         if (++this.lockCount >= 2) {
           this.tone = this.interp(best);
           this.lockCount = 0;
@@ -132,6 +166,23 @@ export class ToneFinder {
     this.snrDb = db(curPow);
     if (!this.auto) return false;
 
+    // locked onto something that stopped keying and just sits there, a
+    // carrier or birdie. let go and look again
+    if (this.snrDb > LOCK_SNR_DB && this.measure(cur) === 'carrier') {
+      if (++this.carrierCount >= CARRIER_FRAMES) {
+        this.carrierCount = 0;
+        this.tone = null;
+        this.lockCount = 0;
+        return true;
+      }
+    } else {
+      this.carrierCount = 0;
+    }
+
+    if (best < 0) {
+      this.switchCount = 0;
+      return false;
+    }
     if (Math.abs(best - cur) <= 2) {
       this.tone += (this.interp(best) - this.tone) * 0.25;
       this.switchCount = 0;
@@ -153,6 +204,30 @@ export class ToneFinder {
       this.switchCount = 0;
     }
     return false;
+  }
+
+  // keyed: goes on and off like CW, loud frames well over quiet ones and
+  // quiet frames down near the noise floor. carrier: never gets near the
+  // floor and barely swings, a birdie or a steady tone in the room. checks
+  // the neighbours too since the tone can sit between bins
+  private measure(k: number): 'keyed' | 'carrier' | 'unsure' {
+    if (this.histFill < 12) return 'unsure';
+    const n = this.histFill;
+    const floor = this.noiseMedian + 1e-30;
+    let bestSwing = 0;
+    let bestQuiet = Infinity;
+    for (const b of [k - 1, k, k + 1]) {
+      for (let i = 0; i < n; i++) this.sortBuf[i] = this.hist[b * HISTORY + i];
+      const v = this.sortBuf.subarray(0, n).sort();
+      const lo = v[Math.floor(n * 0.05)] + 1e-30;
+      const hi = v[Math.floor(n * 0.9)] + 1e-30;
+      const swing = 10 * Math.log10(hi / lo);
+      const quiet = 10 * Math.log10(lo / floor);
+      if (swing >= MIN_SWING_DB && quiet <= MAX_QUIET_DB) return 'keyed';
+      bestSwing = Math.max(bestSwing, swing);
+      bestQuiet = Math.min(bestQuiet, quiet);
+    }
+    return bestQuiet > MAX_QUIET_DB && bestSwing < CARRIER_SWING_DB ? 'carrier' : 'unsure';
   }
 
   // parabolic fit on log power for sub bin accuracy

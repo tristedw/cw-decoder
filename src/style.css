@@ -309,9 +309,13 @@ select:hover {
 }
 
 .empty .tip {
-  margin-top: 12px;
   color: var(--faint);
-  font-size: 13px;
+  font-size: 14px;
+}
+
+/* characters the decoder is not sure about */
+.text .low {
+  color: var(--faint);
 }
 
 .empty strong {

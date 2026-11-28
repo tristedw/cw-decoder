@@ -17,7 +17,7 @@
             <option value="">Default input</option>
           </select>
           <button id="run" type="button" class="run">Start</button>
-          <button id="record" type="button" class="record"><span class="rec-dot" aria-hidden="true"></span><span id="recordText">Record sample</span></button>
+          <button id="record" type="button" class="record"><span class="rec-dot" aria-hidden="true"></span><span id="recordText">Record</span></button>
           <button id="save" type="button" class="quiet" disabled>Save last 60 s</button>
         </div>
 
@@ -46,9 +46,8 @@
           <span id="decoded"></span><span id="cursor" class="cursor" aria-hidden="true"></span>
         </div>
         <div id="empty" class="empty">
-          <h1>Nothing decoded yet</h1>
-          <p>Pick the input the radio audio is on and press <strong>Start</strong>. The tone shows up as a bright line in the spectrum below.</p>
-          <p class="tip">Using the Mac mic? Set Mic Mode to Standard in Control Center, Voice Isolation filters the tone out.</p>
+          <h1>Press Start to listen</h1>
+          <p class="tip">On the Mac mic, set Mic Mode to Standard.</p>
         </div>
         <footer class="copy-bar">
           <p id="saved" class="saved" role="status"></p>

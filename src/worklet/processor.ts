@@ -18,6 +18,7 @@ const RECORD_MAX_S = 300;
 class CwProcessor extends scope.AudioWorkletProcessor {
   private dec: CwDecoder;
   private text = '';
+  private conf: number[] = [];
   private env: number[] = [];
   private thr: number[] = [];
   private key: number[] = [];
@@ -32,8 +33,9 @@ class CwProcessor extends scope.AudioWorkletProcessor {
   constructor() {
     super();
     this.dec = new CwDecoder(scope.sampleRate, {
-      onText: (s) => {
+      onText: (s, c) => {
         this.text += s;
+        for (let i = 0; i < s.length; i++) this.conf.push(c);
       },
       onFrame: (e, t, k) => {
         this.env.push(e);
@@ -44,15 +46,14 @@ class CwProcessor extends scope.AudioWorkletProcessor {
     this.port.onmessage = (ev: MessageEvent<ToWorklet>) => {
       const m = ev.data;
       if (m.type === 'tone') this.dec.setTone(m.hz);
-      else if (m.type === 'reset') {
-        this.dec.reset();
-        this.keptPos = 0;
-        this.keptFull = false;
-      } else if (m.type === 'dump') this.dump();
+      // the last 60 s survives a reset so it can still be saved after a stop
+      else if (m.type === 'reset') this.dec.reset();
+      else if (m.type === 'dump') this.dump(m.id);
       else if (m.type === 'record') {
         this.rec = [];
+        this.recParts = [];
         this.recLen = 0;
-      } else if (m.type === 'stopRecord') this.stopRecord();
+      } else if (m.type === 'stopRecord') this.stopRecord(m.id);
     };
   }
 
@@ -64,7 +65,11 @@ class CwProcessor extends scope.AudioWorkletProcessor {
       if (this.rec) {
         this.rec.push(ch.slice());
         this.recLen += ch.length;
-        if (this.recLen >= scope.sampleRate * RECORD_MAX_S) this.stopRecord();
+        // past the limit just stop adding, the page still gets it all on stop
+        if (this.recLen >= scope.sampleRate * RECORD_MAX_S) {
+          this.recParts = this.rec;
+          this.rec = null;
+        }
       }
       this.samples += ch.length;
     }
@@ -85,9 +90,12 @@ class CwProcessor extends scope.AudioWorkletProcessor {
     }
   }
 
-  private stopRecord() {
-    const parts = this.rec ?? [];
+  private recParts: Float32Array[] = [];
+
+  private stopRecord(id: number) {
+    const parts = this.rec ?? this.recParts;
     this.rec = null;
+    this.recParts = [];
     const samples = new Float32Array(this.recLen);
     let pos = 0;
     for (const p of parts) {
@@ -95,11 +103,11 @@ class CwProcessor extends scope.AudioWorkletProcessor {
       pos += p.length;
     }
     this.recLen = 0;
-    const msg: Dump = { type: 'dump', samples, sampleRate: scope.sampleRate };
+    const msg: Dump = { type: 'dump', id, samples, sampleRate: scope.sampleRate };
     this.port.postMessage(msg, [samples.buffer]);
   }
 
-  private dump() {
+  private dump(id: number) {
     let samples: Float32Array;
     if (!this.keptFull) samples = this.kept.slice(0, this.keptPos);
     else {
@@ -107,7 +115,7 @@ class CwProcessor extends scope.AudioWorkletProcessor {
       samples.set(this.kept.subarray(this.keptPos));
       samples.set(this.kept.subarray(0, this.keptPos), this.kept.length - this.keptPos);
     }
-    const msg: Dump = { type: 'dump', samples, sampleRate: scope.sampleRate };
+    const msg: Dump = { type: 'dump', id, samples, sampleRate: scope.sampleRate };
     this.port.postMessage(msg, [samples.buffer]);
   }
 
@@ -115,9 +123,10 @@ class CwProcessor extends scope.AudioWorkletProcessor {
     const env = Float32Array.from(this.env);
     const thr = Float32Array.from(this.thr);
     const key = Uint8Array.from(this.key);
-    const msg: Update = { type: 'update', text: this.text, env, thr, key, ...this.dec.stats };
+    const msg: Update = { type: 'update', text: this.text, conf: this.conf, env, thr, key, ...this.dec.stats };
     this.port.postMessage(msg, [env.buffer, thr.buffer, key.buffer]);
     this.text = '';
+    this.conf = [];
     this.env = [];
     this.thr = [];
     this.key = [];

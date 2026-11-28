@@ -10,7 +10,8 @@ export class Engine {
   private node: AudioWorkletNode;
   private source: AudioNode | null = null;
   private stream: MediaStream | null = null;
-  private dumpWaiter: ((s: Float32Array) => void) | null = null;
+  private waiting = new Map<number, (s: Float32Array) => void>();
+  private nextId = 1;
 
   private constructor(readonly ctx: AudioContext) {
     this.analyser = ctx.createAnalyser();
@@ -26,8 +27,8 @@ export class Engine {
       const m = e.data;
       if (m.type === 'update') this.onUpdate(m);
       else if (m.type === 'dump') {
-        this.dumpWaiter?.(m.samples);
-        this.dumpWaiter = null;
+        this.waiting.get(m.id)?.(m.samples);
+        this.waiting.delete(m.id);
       }
     };
 
@@ -54,7 +55,7 @@ export class Engine {
 
   // raw input the worklet has been holding, up to the last 60 s
   dump(): Promise<Float32Array> {
-    return this.ask({ type: 'dump' });
+    return this.ask((id) => ({ type: 'dump', id }));
   }
 
   record() {
@@ -62,13 +63,14 @@ export class Engine {
   }
 
   stopRecord(): Promise<Float32Array> {
-    return this.ask({ type: 'stopRecord' });
+    return this.ask((id) => ({ type: 'stopRecord', id }));
   }
 
-  private ask(m: ToWorklet): Promise<Float32Array> {
+  private ask(make: (id: number) => ToWorklet): Promise<Float32Array> {
+    const id = this.nextId++;
     return new Promise((resolve) => {
-      this.dumpWaiter = resolve;
-      this.send(m);
+      this.waiting.set(id, resolve);
+      this.send(make(id));
     });
   }
 

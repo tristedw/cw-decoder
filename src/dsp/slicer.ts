@@ -17,6 +17,9 @@ export class Slicer {
   space = 0;
   peak = 0;
   key = false;
+  // level of the station being followed. rises with accepted marks, follows
+  // them down in a fade and slowly lets go when the station goes quiet
+  ref = 0;
 
   private started = false;
   private sinceMark = 0;
@@ -26,6 +29,9 @@ export class Slicer {
   private aLevel: number;
   private aSpaceUp: number;
   private aFollowDown: number;
+  private aRefUp: number;
+  private aRefDown: number;
+  private refDecay: number;
 
   constructor(
     frameMs: number,
@@ -37,6 +43,9 @@ export class Slicer {
     this.aLevel = coef(frameMs, 30);
     this.aSpaceUp = coef(frameMs, 400);
     this.aFollowDown = coef(frameMs, 600);
+    this.aRefUp = coef(frameMs, 150);
+    this.aRefDown = coef(frameMs, 80);
+    this.refDecay = Math.exp(-frameMs / 8000);
   }
 
   reset() {
@@ -44,6 +53,7 @@ export class Slicer {
     this.space = 0;
     this.peak = 0;
     this.key = false;
+    this.ref = 0;
     this.started = false;
     this.sinceMark = this.freshFrames;
   }
@@ -60,8 +70,15 @@ export class Slicer {
     }
 
     this.peak += (m - this.peak) * (m > this.peak ? this.aPeakUp : this.aPeakDown);
+    this.ref *= this.refDecay;
     if (this.key) {
       this.mark += (m - this.mark) * this.aLevel;
+      // follows the smoothed mark level, not raw peaks, so noise spikes do
+      // not push it up. only marks near the station level move it down, so
+      // weak junk that got through does not drag it
+      const lvl = this.mark;
+      if (lvl > this.ref) this.ref += (lvl - this.ref) * this.aRefUp;
+      else if (lvl > this.ref * 0.5) this.ref += (lvl - this.ref) * this.aRefDown;
       this.sinceMark = 0;
     } else {
       // slow to rise, so a signal the key missed does not get soaked up

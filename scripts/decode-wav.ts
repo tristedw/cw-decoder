@@ -45,7 +45,8 @@ function readWav(path: string): { samples: Float32Array; sampleRate: number } {
 for (const path of process.argv.slice(2)) {
   const { samples, sampleRate } = readWav(path);
   let text = '';
-  const d = new CwDecoder(sampleRate, { onText: (s) => (text += s) });
+  // unsure characters print in lower case
+  const d = new CwDecoder(sampleRate, { onText: (s, c) => (text += c < 0.6 ? s.toLowerCase() : s) });
   const tones = new Set<number>();
   for (let i = 0; i < samples.length; i += 128) {
     d.process(samples.subarray(i, i + 128));

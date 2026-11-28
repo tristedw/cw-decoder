@@ -7,6 +7,16 @@ const DEFAULT_DIT = 60; // 20 wpm
 const CARRIER_MS = 1500;
 // fewest marks a burst needs before it counts as a transmission
 const MIN_BURST = 4;
+// 60 and 5 wpm, nothing real is outside that
+// characters scoring under this are dropped as junk, weak callers and noise
+// in the gaps between the station being followed
+const DROP_CONF = 0.35;
+const MIN_DIT = 20;
+const MAX_DIT = 240;
+
+function clampDit(ms: number) {
+  return Math.min(MAX_DIT, Math.max(MIN_DIT, ms));
+}
 
 function median(a: number[]): number {
   const s = [...a].sort((x, y) => x - y);
@@ -34,11 +44,12 @@ export class MorseTimer {
   private spaces: number[] = [];
   private split = false;
   private pattern = '';
+  private quality: number[] = [];
   private charDone = true;
   private wordDone = true;
   private last = '';
 
-  constructor(private emit: (s: string) => void) {}
+  constructor(private emit: (s: string, conf: number) => void) {}
 
   // the basic time unit, used for spacing
   get unit() {
@@ -64,22 +75,25 @@ export class MorseTimer {
 
   // new signal, forget the timing stats but keep the speed as a starting guess
   restart() {
-    if (this.last && this.last !== ' ') this.out(' ');
+    if (this.last && this.last !== ' ') this.out(' ', 1);
     this.acquiring = true;
     this.clearStats();
     this.gapKnown = false;
     this.pattern = '';
+    this.quality = [];
     this.charDone = true;
     this.wordDone = true;
   }
 
-  mark(ms: number) {
-    this.learnMark(ms);
+  // quality is how strong the mark was next to the station level, 0 to 1
+  mark(ms: number, quality = 1) {
+    // weak junk does not get to teach the speed
+    if (quality >= DROP_CONF) this.learnMark(ms);
     if (this.acquiring) {
       if (this.marks.length >= LEARN_MARKS || (this.split && this.marks.length >= 4)) this.learned();
       return;
     }
-    this.applyMark(ms);
+    this.applyMark(ms, quality);
   }
 
   // a space that just ended
@@ -109,8 +123,13 @@ export class MorseTimer {
 
   private learned() {
     this.acquiring = false;
-    // the decoder runs the audio through again, so start the stats over
+    // the decoder runs the audio through again, so start the stats and any
+    // half built character over
     this.clearStats();
+    this.pattern = '';
+    this.quality = [];
+    this.charDone = true;
+    this.wordDone = true;
     this.onLearned?.();
   }
 
@@ -124,33 +143,39 @@ export class MorseTimer {
     return ms > CARRIER_MS || (!this.acquiring && this.marks.length >= 8 && ms > 4 * this.dah);
   }
 
-  private applyMark(ms: number) {
+  private applyMark(ms: number, quality: number) {
     if (this.isCarrier(ms)) {
       this.pattern = '';
+      this.quality = [];
       this.charDone = true;
       return;
     }
     this.pattern += ms < (this.dit + this.dah) / 2 ? '.' : '-';
+    this.quality.push(quality);
     this.charDone = false;
-    this.wordDone = false;
   }
 
   private applySpace(ms: number) {
     const u = this.unit;
     if (!this.charDone && ms >= 2 * u) {
-      this.out(this.pattern.length > 8 ? UNKNOWN : lookup(this.pattern));
+      const conf = this.quality.reduce((a, b) => a + b, 0) / Math.max(1, this.quality.length);
+      if (conf >= DROP_CONF) {
+        this.out(this.pattern.length > 8 ? UNKNOWN : lookup(this.pattern), conf);
+        this.wordDone = false;
+      }
       this.pattern = '';
+      this.quality = [];
       this.charDone = true;
     }
-    if (this.charDone && !this.wordDone && ms >= 4.6 * u) {
-      this.out(' ');
+    if (this.charDone && !this.wordDone && ms >= 5 * u) {
+      this.out(' ', 1);
       this.wordDone = true;
     }
   }
 
-  private out(s: string) {
+  private out(s: string, conf: number) {
     this.last = s;
-    this.emit(s);
+    this.emit(s, conf);
   }
 
   private learnMark(ms: number) {
@@ -211,20 +236,15 @@ export class MorseTimer {
 
     this.split = split;
     if (split) {
-      this.dit = Math.exp(c1);
-      this.dah = Math.exp(c2);
+      this.dit = clampDit(Math.exp(c1));
+      this.dah = Math.max(this.dit * 2, Math.exp(c2));
     } else {
       // only one length seen, work out if they are dits or dahs
       const m = Math.exp(median(logs));
       const g = this.shortSpace();
       const isDah = g !== null ? m > 2 * g : m > (this.dit + this.dah) / 2;
-      if (isDah) {
-        this.dah = m;
-        this.dit = m / 3;
-      } else {
-        this.dit = m;
-        this.dah = m * 3;
-      }
+      this.dit = clampDit(isDah ? m / 3 : m);
+      this.dah = isDah ? Math.max(m, this.dit * 2) : this.dit * 3;
     }
     this.updateGap();
   }

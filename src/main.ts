@@ -12,6 +12,8 @@ const METER_FLOOR_DB = -60;
 const MAX_TEXT = 20000;
 const READOUT_MS = 150;
 const UNDO_MS = 8000;
+// characters under this confidence show dimmed
+const LOW_CONF = 0.6;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -57,6 +59,8 @@ let peakHold = METER_FLOOR_DB;
 let lastReadout = 0;
 let decoded = '';
 let cleared = '';
+let clearedNodes: Node[] = [];
+let heard = false;
 let undoTimer = 0;
 let stats: Update | null = null;
 let keyDown = false;
@@ -75,7 +79,7 @@ async function getEngine(): Promise<Engine> {
 }
 
 function onUpdate(u: Update) {
-  if (u.text) appendText(u.text);
+  if (u.text) appendText(u.text, u.conf);
   scope.push(u.env, u.thr, u.key);
   if (u.key.length) keyDown = u.key[u.key.length - 1] === 1;
   stats = u;
@@ -83,15 +87,37 @@ function onUpdate(u: Update) {
 }
 
 function render() {
-  decodedEl.textContent = decoded;
   empty.hidden = decoded.length > 0 || running;
 }
 
-function appendText(s: string) {
+// sure characters go in as plain text, unsure ones in a dimmed span. runs of
+// the same kind share a node
+function appendText(s: string, conf: number[]) {
   const atBottom = textBox.scrollHeight - textBox.scrollTop - textBox.clientHeight < 32;
-  decoded = (decoded + s).slice(-MAX_TEXT);
+  for (let i = 0; i < s.length; i++) {
+    const low = s[i] !== ' ' && (conf[i] ?? 1) < LOW_CONF;
+    const last = decodedEl.lastChild;
+    const lastLow = last instanceof HTMLElement;
+    if (last && lastLow === low) last.textContent += s[i];
+    else if (low) {
+      const span = document.createElement('span');
+      span.className = 'low';
+      span.textContent = s[i];
+      decodedEl.append(span);
+    } else decodedEl.append(document.createTextNode(s[i]));
+  }
+  decoded += s;
+  trimText();
   render();
   if (atBottom) textBox.scrollTop = textBox.scrollHeight;
+}
+
+function trimText() {
+  while (decoded.length > MAX_TEXT && decodedEl.firstChild) {
+    const n = decodedEl.firstChild;
+    decoded = decoded.slice(n.textContent?.length ?? 0);
+    n.remove();
+  }
 }
 
 // shows the dits and dahs of the character coming in, and the key state
@@ -172,7 +198,9 @@ function setRunning(on: boolean) {
   running = on;
   runBtn.textContent = on ? 'Stop' : 'Start';
   runBtn.classList.toggle('running', on);
-  saveBtn.disabled = !on;
+  if (on) heard = true;
+  // the last 60 s stays around after a stop so it can still be saved
+  saveBtn.disabled = !heard;
   cancelAnimationFrame(raf);
   stats = null;
   keyDown = false;
@@ -322,14 +350,15 @@ async function storeWav(samples: Float32Array, sampleRate: number) {
 async function saveSample() {
   if (!engine) return;
   saveBtn.disabled = true;
+  savedMsg.textContent = 'Saving';
   const samples = await engine.dump();
-  saveBtn.disabled = !running;
+  saveBtn.disabled = false;
   await storeWav(samples, engine.sampleRate);
 }
 
 function showRecordTime() {
   const s = Math.floor((performance.now() - recStarted) / 1000);
-  recordText.textContent = `Stop and save ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  recordText.textContent = `Stop ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 // one click: opens the input if it is not already running and starts recording
@@ -342,7 +371,7 @@ async function startRecording() {
   recordBtn.classList.add('on');
   showRecordTime();
   recTimer = window.setInterval(showRecordTime, 250);
-  savedMsg.textContent = 'Recording. Hold the headphone to the mic, press stop when done.';
+  savedMsg.textContent = 'Recording';
 }
 
 async function stopRecording() {
@@ -350,7 +379,7 @@ async function stopRecording() {
   recording = false;
   clearInterval(recTimer);
   recordBtn.classList.remove('on');
-  recordText.textContent = 'Record sample';
+  recordText.textContent = 'Record';
   savedMsg.textContent = 'Saving';
   const samples = await engine.stopRecord();
   await storeWav(samples, engine.sampleRate);
@@ -400,6 +429,8 @@ copyBtn.addEventListener('click', async () => {
 clearBtn.addEventListener('click', () => {
   if (!decoded) return;
   cleared = decoded;
+  clearedNodes = [...decodedEl.childNodes];
+  decodedEl.replaceChildren();
   decoded = '';
   render();
   undoBox.hidden = false;
@@ -407,12 +438,16 @@ clearBtn.addEventListener('click', () => {
   undoTimer = window.setTimeout(() => {
     undoBox.hidden = true;
     cleared = '';
+    clearedNodes = [];
   }, UNDO_MS);
 });
 
 undoBtn.addEventListener('click', () => {
-  decoded = (cleared + decoded).slice(-MAX_TEXT);
+  decodedEl.prepend(...clearedNodes);
+  decoded = cleared + decoded;
+  trimText();
   cleared = '';
+  clearedNodes = [];
   undoBox.hidden = true;
   clearTimeout(undoTimer);
   render();

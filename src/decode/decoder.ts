@@ -24,7 +24,8 @@ const SIDE_RATIO = 2.5;
 const FILTER_UNITS = 0.55;
 
 export type DecoderEvents = {
-  onText: (s: string) => void;
+  // conf is 0 to 1, how sure the decoder is about the character
+  onText: (s: string, conf: number) => void;
   onFrame?: (env: number, thr: number, key: boolean) => void;
 };
 
@@ -113,6 +114,10 @@ export class CwDecoder {
   private energySum = 0;
   private frame = 0;
   private openUntil = 0;
+  // gap so far, held until the next mark is known to be real
+  private heldSpace = 0;
+  private markSum = 0;
+  private markFrames = 0;
 
   constructor(
     readonly sampleRate: number,
@@ -121,7 +126,7 @@ export class CwDecoder {
     this.finder = new ToneFinder(sampleRate);
     this.detector = new ToneDetector(sampleRate);
     this.slicer = new Slicer(this.detector.frameMs);
-    this.timer = new MorseTimer((s) => this.ev.onText(s));
+    this.timer = new MorseTimer((s, conf) => this.ev.onText(s, conf));
     this.timer.onLearned = () => (this.rerunDue = true);
     this.timer.onRelearn = () => this.startRecording();
     this.history = new History(Math.round(sampleRate * PREROLL_S));
@@ -148,7 +153,11 @@ export class CwDecoder {
       const audio = join(this.recording);
       this.recording = [];
       this.recorded = 0;
+      // keep the station level from the learning pass so noise before the
+      // first real mark gets scored against it on the way through again
+      const ref = this.slicer.ref;
       this.resetKeyPath();
+      this.slicer.ref = ref;
       this.setFilter();
       this.detector.process(audio, this.onMag);
     }
@@ -217,9 +226,25 @@ export class CwDecoder {
     this.energyPos = 0;
     this.energySum = 0;
     this.openUntil = 0;
+    this.heldSpace = 0;
+    this.markSum = 0;
+    this.markFrames = 0;
+  }
+
+  private endMark(ms: number) {
+    // how strong this mark was next to the station being followed. the
+    // timer uses it to score each character
+    const avg = this.markFrames ? this.markSum / this.markFrames : 0;
+    const ref = this.slicer.ref;
+    const quality = ref > 0 ? Math.min(1, avg / ref) : 1;
+    this.timer.space(this.heldSpace);
+    this.timer.mark(ms, quality);
+    this.heldSpace = 0;
   }
 
   private onMag = (input: number, lo: number, hi: number) => {
+    // speed just got learned, the rest of this block gets handled in the rerun
+    if (this.rerunDue) return;
     const frameMs = this.detector.frameMs;
     this.frame++;
 
@@ -258,20 +283,26 @@ export class CwDecoder {
     const glitch = this.timer.acquiring ? 10 : Math.max(10, this.timer.dit * 0.3);
     const minRun = Math.min(20, Math.max(2, Math.round(glitch / frameMs)));
     this.runFrames++;
+    if (this.key) {
+      this.markSum += m;
+      this.markFrames++;
+    }
     if (raw !== this.key) {
       this.pending++;
       if (this.pending >= minRun) {
         const prevMs = (this.runFrames - this.pending) * frameMs;
-        if (this.key) this.timer.mark(prevMs);
-        else this.timer.space(prevMs);
+        if (this.key) this.endMark(prevMs);
+        else this.heldSpace += prevMs;
         this.key = raw;
         this.runFrames = this.pending;
         this.pending = 0;
+        this.markSum = 0;
+        this.markFrames = 0;
       }
     } else {
       this.pending = 0;
     }
-    if (!this.key) this.timer.idle(this.runFrames * frameMs);
+    if (!this.key) this.timer.idle(this.heldSpace + this.runFrames * frameMs);
 
     this.ev.onFrame?.(m, this.slicer.threshold, this.key);
   };
