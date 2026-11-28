@@ -15,6 +15,8 @@ const HEARD_ROWS = 60;
 const LOG_ROWS = 200;
 // calls stay labelled on the waterfall this long after they were last copied
 const LABEL_MS = 45000;
+const LABEL_ROWS = 2;
+const SAME_TONE_HZ = 30;
 
 function ago(ms: number): string {
   const s = Math.round(ms / 1000);
@@ -309,9 +311,14 @@ export class Band {
   private renderLabels() {
     const now = Date.now();
     const span = this.fMax - this.fMin;
-    const recent = [...this.heard.values()]
-      .filter((h) => now - h.last < LABEL_MS && h.tone >= this.fMin && h.tone <= this.fMax)
-      .sort((a, b) => a.tone - b.tone);
+    // callers pile up on the same tone, only the latest one there gets a label
+    const latest: Heard[] = [];
+    for (const h of [...this.heard.values()].sort((a, b) => b.last - a.last)) {
+      if (now - h.last >= LABEL_MS || h.tone < this.fMin || h.tone > this.fMax) continue;
+      if (latest.some((o) => Math.abs(o.tone - h.tone) < SAME_TONE_HZ)) continue;
+      latest.push(h);
+    }
+    const recent = latest.sort((a, b) => a.tone - b.tone);
     // about how much of the width one label takes
     const wide = 0.09;
     const rows: number[] = [];
@@ -320,6 +327,8 @@ export class Band {
         const x = (h.tone - this.fMin) / span;
         let row = rows.findIndex((end) => end < x - wide / 2);
         if (row < 0) {
+          // out of room, this one waits for a gap
+          if (rows.length >= LABEL_ROWS) return null;
           row = rows.length;
           rows.push(0);
         }
@@ -332,7 +341,7 @@ export class Band {
         b.style.top = `${row * 1.6 + 0.3}rem`;
         b.style.opacity = String(Math.max(0.35, 1 - (now - h.last) / LABEL_MS));
         return b;
-      }),
+      }).filter((b): b is HTMLButtonElement => b !== null),
     );
   }
 
