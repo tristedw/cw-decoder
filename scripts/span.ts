@@ -1,3 +1,5 @@
+// decodes part of a recording with the time each bit of text came out,
+// npx tsx scripts/span.ts file.wav 20 46
 import { readFileSync } from 'node:fs';
 import { CwDecoder } from '../src/decode/decoder';
 const b = readFileSync(process.argv[2]);

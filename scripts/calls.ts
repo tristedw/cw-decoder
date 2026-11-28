@@ -1,3 +1,4 @@
+// pileup check, how often a caller's call comes through whole
 import { synthCw, rng } from '../src/synth/cw';
 import { decode, clean } from '../test/helpers';
 

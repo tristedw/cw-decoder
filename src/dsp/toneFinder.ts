@@ -2,7 +2,14 @@ import { FFT } from './fft';
 
 const LOCK_SNR_DB = 12;
 const SWITCH_RATIO = 4; // a new peak has to be 6 dB over the current one
-const SWITCH_FRAMES = 4; // and stay there for about a third of a second
+const SWITCH_FRAMES = 4;
+// bands only a voice reaches, and how far over normal counts as one
+const VOICE_LOW: [number, number] = [100, 280];
+const VOICE_HIGH: [number, number] = [2000, 3800];
+const VOICE_RATIO = 10 ** (9 / 10);
+const VOICE_RISE = 0.01;
+const VOICE_VS_TONE = 10 ** (-30 / 10);
+const VOICE_HOLD_FRAMES = 3; // and stay there for about a third of a second
 const SMOOTH = 0.3;
 const NOISE_CAL = 1.07;
 // noise is measured this far either side of a tone, mic audio is far from
@@ -63,6 +70,13 @@ export class ToneFinder {
   private sortBuf = new Float32Array(HISTORY);
   private noiseMedian = 0;
   private localBuf = new Float64Array(64);
+  // someone talking near the mic, see voiceCheck
+  voice = false;
+  private voiceHold = 0;
+  private lowFloor = 0;
+  private highFloor = 0;
+  private lowK: [number, number];
+  private highK: [number, number];
 
   constructor(sampleRate: number, minHz = 300, maxHz = 1200) {
     let n = 1024;
@@ -83,6 +97,9 @@ export class ToneFinder {
     this.calcHi = Math.min(n / 2 - 3, Math.ceil(1500 / this.binHz));
     this.scratch = new Float64Array(this.hi - this.lo + 1);
     this.hist = new Float32Array((n / 2) * HISTORY);
+    const bin = (hz: number) => Math.min(n / 2 - 1, Math.round(hz / this.binHz));
+    this.lowK = [bin(VOICE_LOW[0]), bin(VOICE_LOW[1])];
+    this.highK = [bin(VOICE_HIGH[0]), bin(VOICE_HIGH[1])];
   }
 
   reset() {
@@ -97,6 +114,8 @@ export class ToneFinder {
     this.snrDb = 0;
     this.noiseVar = 0;
     this.peaks = [];
+    this.voice = false;
+    this.voiceHold = 0;
     if (this.auto) this.tone = null;
   }
 
@@ -131,6 +150,7 @@ export class ToneFinder {
       im[i] = 0;
     }
     this.fft.transform(re, im);
+    this.voiceCheck();
     for (let k = this.calcLo - 1; k <= this.calcHi + 1; k++) {
       const p = re[k] * re[k] + im[k] * im[k];
       avg[k] += (p - avg[k]) * SMOOTH;
@@ -179,7 +199,7 @@ export class ToneFinder {
 
     if (this.tone === null) {
       this.snrDb = peakDb;
-      if (best >= 0 && peakDb > LOCK_SNR_DB) {
+      if (best >= 0 && peakDb > LOCK_SNR_DB && !this.voice) {
         if (++this.lockCount >= 2) {
           this.tone = this.interp(best);
           this.lockCount = 0;
@@ -221,7 +241,7 @@ export class ToneFinder {
       return false;
     }
 
-    if (peakDb > LOCK_SNR_DB && avg[best] > curPow * SWITCH_RATIO) {
+    if (peakDb > LOCK_SNR_DB && avg[best] > curPow * SWITCH_RATIO && !this.voice) {
       if (Math.abs(best - this.switchBin) <= 1) this.switchCount++;
       else {
         this.switchBin = best;
@@ -236,6 +256,36 @@ export class ToneFinder {
       this.switchCount = 0;
     }
     return false;
+  }
+
+  // Talking in the room comes through the mic as a pitch down at 100 to 300
+  // Hz and hiss up at 2 to 4 kHz, both places CW from the radio does not go.
+  // Either band jumping well over its usual level means a voice, and nothing
+  // heard meanwhile should be trusted as CW. Clicks and bumps trip it too,
+  // which is no loss.
+  private voiceCheck() {
+    const band = ([a, b]: [number, number]) => {
+      let p = 0;
+      for (let k = a; k <= b; k++) p += this.re[k] * this.re[k] + this.im[k] * this.im[k];
+      return p / (b - a + 1);
+    };
+    const low = band(this.lowK);
+    const high = band(this.highK);
+    // a keyed note splashes a little energy everywhere as it switches. a
+    // voice puts real power out there, not 30 dB down on the loudest tone
+    let top = 0;
+    for (let k = this.lo; k <= this.hi; k++) top = Math.max(top, this.re[k] * this.re[k] + this.im[k] * this.im[k]);
+    const real = (p: number, [a, b]: [number, number]) => p * (b - a + 1) > top * VOICE_VS_TONE;
+    const over = (p: number, floor: number, k: [number, number]) => floor > 0 && p > floor * VOICE_RATIO && real(p, k);
+    const hit = over(low, this.lowFloor, this.lowK) || over(high, this.highFloor, this.highK);
+    // floors drop straight away and creep up slowly, so a voice does not
+    // become the new normal over a few words
+    const track = (floor: number, p: number) => (floor <= 0 || p < floor ? p : floor + (p - floor) * VOICE_RISE);
+    this.lowFloor = track(this.lowFloor, low);
+    this.highFloor = track(this.highFloor, high);
+    if (hit) this.voiceHold = VOICE_HOLD_FRAMES;
+    else if (this.voiceHold > 0) this.voiceHold--;
+    this.voice = this.voiceHold > 0;
   }
 
   // median smoothed power either side of bin k, skipping the signal itself

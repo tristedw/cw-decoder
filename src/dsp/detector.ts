@@ -94,6 +94,14 @@ export class ToneDetector {
     this.setFreq(this.hz);
   }
 
+  // how much of a station on the avoid frequency gets through the tone
+  // channel's boxcar, 0 to 1. a short boxcar is wide and lets a lot in
+  get avoidLeak() {
+    if (this.avoidHz === null) return 0;
+    const x = Math.PI * Math.abs(this.avoidHz - this.hz) * ((this.len * this.hop) / this.sampleRate);
+    return x < 1e-6 ? 1 : Math.abs(Math.sin(x) / x);
+  }
+
   get length() {
     return this.len;
   }

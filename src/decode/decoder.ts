@@ -28,6 +28,8 @@ const NEAR_RATIO = 0.6;
 const AVOID_RATIO = 1.1;
 // only stations this close leak in enough to matter
 const AVOID_WITHIN_HZ = 160;
+const AVOID_LEAK_MARGIN = 3;
+const AVOID_MIN_RATIO = 0.9;
 // boxcar length once the speed is known, in units
 const FILTER_UNITS = 0.55;
 // a mark this far over the noise (envelope, dB) counts as not clear at all,
@@ -41,6 +43,8 @@ const STATION_GAP_UNITS = 1.2;
 const STATION_MIN_MARK_MS = 25;
 // fine tuning off the FFT tone, only when it is worth it and never further
 // than the FFT could be wrong by
+const VOICE_MARK_FRACTION = 0.3;
+const VOICE_ON_STATION_HZ = 4;
 const FINE_MIN_HZ = 3;
 const FINE_MAX_HZ = 25;
 
@@ -101,6 +105,11 @@ class History {
   }
 }
 
+function median(v: number[]): number {
+  const s = [...v].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+}
+
 function join(parts: Float32Array[]): Float32Array {
   const out = new Float32Array(parts.reduce((s, p) => s + p.length, 0));
   let pos = 0;
@@ -144,6 +153,11 @@ export class CwDecoder {
   // the tone the detector was on for each frame, it drifts to follow the
   // station so mark frequencies are kept as absolute Hz
   private toneDelay = new Float32Array(DELAY_FRAMES);
+  // whether a voice was in the room for each frame, and how many frames of
+  // the current mark had one
+  private voiceDelay = new Uint8Array(DELAY_FRAMES);
+  private markVoice = 0;
+  private lastMarkHz = NaN;
   private markTone = 0;
   private markToneFrames = 0;
   private currentTone = 0;
@@ -317,6 +331,8 @@ export class CwDecoder {
     this.stepReDelay.fill(0);
     this.stepImDelay.fill(0);
     this.toneDelay.fill(0);
+    this.voiceDelay.fill(0);
+    this.markVoice = 0;
     this.markTone = 0;
     this.markToneFrames = 0;
     this.markRe = 0;
@@ -347,9 +363,16 @@ export class CwDecoder {
     // perfect. this pulls those down
     const snr = this.noiseMean > 0 ? 20 * Math.log10(Math.max(1e-9, avg) / this.noiseMean) : 30;
     const clear = Math.min(1, Math.max(0, (snr - MARK_SNR_LOW_DB) / (MARK_SNR_HIGH_DB - MARK_SNR_LOW_DB)));
-    const quality = level * (0.7 + 0.3 * clear);
-    this.timer.space(this.heldSpace);
+    // a mark heard while somebody was talking is most likely the talking
+    // unless it sits right on the station's own frequency, a voice drifts
+    // all over the place while a CW note holds still
+    const voiced = this.markFrames > 0 && this.markVoice / this.markFrames > VOICE_MARK_FRACTION;
+    const steady = this.stationHzs.length >= 3;
+    const stationNow = steady ? median(this.stationHzs.map((m) => m.hz)) : 0;
     const tail = this.newStation(ms);
+    const onStation = steady && Math.abs(this.lastMarkHz - stationNow) < VOICE_ON_STATION_HZ;
+    const quality = level * (0.7 + 0.3 * clear) * (voiced ? (onStation ? 0.85 : 0.1) : 1);
+    this.timer.space(this.heldSpace);
     if (tail !== null) {
       this.timer.stationChange(tail);
       // learn the new one over from where it started, when that is still
@@ -375,6 +398,7 @@ export class CwDecoder {
     this.markRe = 0;
     this.markIm = 0;
     const index = this.markIndex++;
+    this.lastMarkHz = NaN;
     if (this.heldSpace >= STATION_GAP_UNITS * this.timer.unit) this.boundary = index;
     // too short to measure well
     if (ms < STATION_MIN_MARK_MS || (re === 0 && im === 0)) return null;
@@ -382,6 +406,7 @@ export class CwDecoder {
     this.markTone = 0;
     this.markToneFrames = 0;
     const hz = base + Math.atan2(im, re) / (2 * Math.PI * (this.detector.frameMs / 1000));
+    this.lastMarkHz = hz;
     // the station is the median of its last few marks from before the last
     // real gap, one stray reading does not move it
     const before = this.stationHzs.filter((m) => m.i < this.boundary).map((m) => m.hz);
@@ -419,6 +444,8 @@ export class CwDecoder {
     const stepRe = this.stepReDelay[this.delayPos];
     const stepIm = this.stepImDelay[this.delayPos];
     const toneAt = this.toneDelay[this.delayPos];
+    const voiceAt = this.voiceDelay[this.delayPos];
+    this.voiceDelay[this.delayPos] = this.finder.voice ? 1 : 0;
     this.stepReDelay[this.delayPos] = stepReIn;
     this.stepImDelay[this.delayPos] = stepImIn;
     this.toneDelay[this.delayPos] = this.currentTone;
@@ -444,7 +471,13 @@ export class CwDecoder {
 
     const noiseMean = Math.sqrt((Math.PI * this.finder.noiseVar) / samples);
     this.noiseMean = noiseMean;
-    const minOn = Math.max(noiseMean * NOISE_FLOOR, side * SIDE_RATIO, near * NEAR_RATIO, avoid * AVOID_RATIO);
+    // while learning, the avoided station only blocks what could be its own
+    // leak through the short wide filter. a fixed ratio there wiped out the
+    // first marks of a caller 35 Hz off and the speed came out wrong
+    const avoidMin = this.timer.acquiring
+      ? avoid * Math.min(AVOID_RATIO, Math.max(AVOID_MIN_RATIO, this.detector.avoidLeak * AVOID_LEAK_MARGIN))
+      : avoid * AVOID_RATIO;
+    const minOn = Math.max(noiseMean * NOISE_FLOOR, side * SIDE_RATIO, near * NEAR_RATIO, avoidMin);
     const raw = this.slicer.update(m, this.open, minOn, noiseMean);
 
     // a state change has to hold for a bit before it counts, then the edge
@@ -460,6 +493,7 @@ export class CwDecoder {
       this.markIm += stepIm;
       this.markTone += toneAt;
       this.markToneFrames++;
+      this.markVoice += voiceAt;
     }
     if (raw !== this.key) {
       this.pending++;
@@ -476,6 +510,7 @@ export class CwDecoder {
         this.markIm = 0;
         this.markTone = 0;
         this.markToneFrames = 0;
+        this.markVoice = 0;
       }
     } else {
       this.pending = 0;
