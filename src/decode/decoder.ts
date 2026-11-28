@@ -30,6 +30,19 @@ const AVOID_RATIO = 1.1;
 const AVOID_WITHIN_HZ = 160;
 // boxcar length once the speed is known, in units
 const FILTER_UNITS = 0.55;
+// a mark this far over the noise (envelope, dB) counts as not clear at all,
+// and this far as fully clear
+const MARK_SNR_LOW_DB = 4;
+const MARK_SNR_HIGH_DB = 14;
+// a mark this far off the station's own frequency, after a gap of at least
+// this many units, is a different station on nearly the same tone
+const STATION_CHANGE_HZ = 7;
+const STATION_GAP_UNITS = 1.2;
+const STATION_MIN_MARK_MS = 25;
+// fine tuning off the FFT tone, only when it is worth it and never further
+// than the FFT could be wrong by
+const FINE_MIN_HZ = 3;
+const FINE_MAX_HZ = 25;
 
 export type DecoderEvents = {
   // committed text. conf is 0 to 1, how sure the decoder is about the character
@@ -66,6 +79,12 @@ class History {
         this.filled = true;
       }
     }
+  }
+
+  // the last n samples
+  tail(n: number): Float32Array {
+    const all = this.read();
+    return all.slice(Math.max(0, all.length - n));
   }
 
   read(): Float32Array {
@@ -115,10 +134,28 @@ export class CwDecoder {
   private runFrames = 0;
   private pending = 0;
   private open = false;
+  private noiseMean = 0;
   private delay = new Float32Array(DELAY_FRAMES);
   private sideDelay = new Float32Array(DELAY_FRAMES);
   private nearDelay = new Float32Array(DELAY_FRAMES);
   private avoidDelay = new Float32Array(DELAY_FRAMES);
+  private stepReDelay = new Float32Array(DELAY_FRAMES);
+  private stepImDelay = new Float32Array(DELAY_FRAMES);
+  // the tone the detector was on for each frame, it drifts to follow the
+  // station so mark frequencies are kept as absolute Hz
+  private toneDelay = new Float32Array(DELAY_FRAMES);
+  private markTone = 0;
+  private markToneFrames = 0;
+  private currentTone = 0;
+  // phase steps summed over the current mark, for its exact frequency
+  private markRe = 0;
+  private markIm = 0;
+  // where the station being copied sits against the tone, from its last marks
+  private stationHzs: { hz: number; i: number }[] = [];
+  // count of marks so far, and the first one after the last gap long
+  // enough for a station change
+  private markIndex = 0;
+  private boundary = 0;
   private delayPos = 0;
   private delayFill = 0;
   private energy = new Float64Array(WINDOW_FRAMES);
@@ -130,6 +167,11 @@ export class CwDecoder {
   private heldSpace = 0;
   private markSum = 0;
   private markFrames = 0;
+  // a new station came on, set to how far back its first mark started
+  private changeBack = 0;
+  private live = false;
+  // station frequency less the FFT tone, from the phase of recent marks
+  private fineHz = 0;
 
   constructor(
     readonly sampleRate: number,
@@ -162,10 +204,30 @@ export class CwDecoder {
 
     const tone = this.finder.tone;
     if (tone === null) return;
-    this.detector.setFreq(tone);
+    // the FFT only knows the tone to a bin or so. the marks' own phase says
+    // exactly where the station is, so sit the filter right on it
+    const fine = Math.abs(this.fineHz) > FINE_MIN_HZ ? this.fineHz : 0;
+    this.detector.setFreq(tone + fine);
+    this.currentTone = tone + fine;
     this.setFilter();
     if (preroll) this.detector.process(preroll, this.onMag);
+    this.live = true;
     this.detector.process(x, this.onMag);
+    this.live = false;
+
+    if (this.changeBack > 0) {
+      // a different station started on about the same tone. its speed can
+      // be nothing like the last one's, so learn it fresh from its first
+      // mark, the same way a tone switch does
+      const audio = this.history.tail(this.changeBack + x.length);
+      this.changeBack = 0;
+      this.resetKeyPath();
+      this.timer.restart();
+      this.recording = [audio];
+      this.recorded = audio.length;
+      this.setFilter();
+      this.detector.process(audio, this.onMag);
+    }
 
     if (this.rerunDue) {
       this.rerunDue = false;
@@ -236,6 +298,7 @@ export class CwDecoder {
   }
 
   private retune() {
+    this.fineHz = 0;
     this.resetKeyPath();
     this.timer.restart();
     this.startRecording();
@@ -251,6 +314,16 @@ export class CwDecoder {
     this.sideDelay.fill(0);
     this.nearDelay.fill(0);
     this.avoidDelay.fill(0);
+    this.stepReDelay.fill(0);
+    this.stepImDelay.fill(0);
+    this.toneDelay.fill(0);
+    this.markTone = 0;
+    this.markToneFrames = 0;
+    this.markRe = 0;
+    this.markIm = 0;
+    this.stationHzs = [];
+    this.markIndex = 0;
+    this.boundary = 0;
     this.delayPos = 0;
     this.delayFill = 0;
     this.energy.fill(0);
@@ -258,6 +331,7 @@ export class CwDecoder {
     this.energySum = 0;
     this.openUntil = 0;
     this.heldSpace = 0;
+    this.changeBack = 0;
     this.markSum = 0;
     this.markFrames = 0;
   }
@@ -267,15 +341,69 @@ export class CwDecoder {
     // timer uses it to score each character
     const avg = this.markFrames ? this.markSum / this.markFrames : 0;
     const ref = this.slicer.ref;
-    const quality = ref > 0 ? Math.min(1, avg / ref) : 1;
+    const level = ref > 0 ? Math.min(1, avg / ref) : 1;
+    // and how far it stood above the noise. a station followed down into
+    // the noise has every mark at its own level, so level alone reads it as
+    // perfect. this pulls those down
+    const snr = this.noiseMean > 0 ? 20 * Math.log10(Math.max(1e-9, avg) / this.noiseMean) : 30;
+    const clear = Math.min(1, Math.max(0, (snr - MARK_SNR_LOW_DB) / (MARK_SNR_HIGH_DB - MARK_SNR_LOW_DB)));
+    const quality = level * (0.7 + 0.3 * clear);
     this.timer.space(this.heldSpace);
+    const tail = this.newStation(ms);
+    if (tail !== null) {
+      this.timer.stationChange(tail);
+      // learn the new one over from where it started, when that is still
+      // in the history. a little slack before its first mark
+      if (this.live && tail === 0) {
+        const frames = DELAY_FRAMES + ms / this.detector.frameMs + this.pending + 20;
+        this.changeBack = Math.round(frames * this.detector.hop);
+      }
+    }
     this.timer.mark(ms, quality);
     this.heldSpace = 0;
   }
 
-  private onMag = (input: number, lo: number, hi: number, nearIn: number, avoidIn: number) => {
-    // speed just got learned, the rest of this block gets handled in the rerun
-    if (this.rerunDue) return;
+  // Callers in a pileup often sit within 10 or 20 Hz of the run station and
+  // come straight back after it, close enough that the filter passes both
+  // and the gap between them is shorter than a word gap. Without this the
+  // two run together into one word, WH7TJA1ZZ. Each mark's exact frequency
+  // comes from how fast its phase turns, and a mark well off from the
+  // station's recent ones after a gap means somebody else started sending.
+  private newStation(ms: number): number | null {
+    const re = this.markRe;
+    const im = this.markIm;
+    this.markRe = 0;
+    this.markIm = 0;
+    const index = this.markIndex++;
+    if (this.heldSpace >= STATION_GAP_UNITS * this.timer.unit) this.boundary = index;
+    // too short to measure well
+    if (ms < STATION_MIN_MARK_MS || (re === 0 && im === 0)) return null;
+    const base = this.markToneFrames ? this.markTone / this.markToneFrames : this.currentTone;
+    this.markTone = 0;
+    this.markToneFrames = 0;
+    const hz = base + Math.atan2(im, re) / (2 * Math.PI * (this.detector.frameMs / 1000));
+    // the station is the median of its last few marks from before the last
+    // real gap, one stray reading does not move it
+    const before = this.stationHzs.filter((m) => m.i < this.boundary).map((m) => m.hz);
+    before.sort((a, b) => a - b);
+    const tail = index - this.boundary;
+    const changed = before.length >= 3 && tail <= 3 && Math.abs(hz - before[Math.floor(before.length / 2)]) > STATION_CHANGE_HZ;
+    if (changed) this.stationHzs = this.stationHzs.filter((m) => m.i >= this.boundary);
+    this.stationHzs.push({ hz, i: index });
+    if (this.stationHzs.length > 6) this.stationHzs.shift();
+    const tone = this.finder.tone;
+    if (tone !== null && this.stationHzs.length >= 3) {
+      const all = this.stationHzs.map((m) => m.hz).sort((a, b) => a - b);
+      const fine = all[Math.floor(all.length / 2)] - tone;
+      this.fineHz = Math.abs(fine) < FINE_MAX_HZ ? fine : 0;
+    }
+    return changed ? tail : null;
+  }
+
+  private onMag = (input: number, lo: number, hi: number, nearIn: number, avoidIn: number, stepReIn = 0, stepImIn = 0) => {
+    // speed just got learned, or a new station came on. the rest of this
+    // block gets handled in the rerun
+    if (this.rerunDue || this.changeBack > 0) return;
     const frameMs = this.detector.frameMs;
     this.frame++;
 
@@ -288,6 +416,12 @@ export class CwDecoder {
     const side = this.sideDelay[this.delayPos];
     const near = this.nearDelay[this.delayPos];
     const avoid = this.avoidDelay[this.delayPos];
+    const stepRe = this.stepReDelay[this.delayPos];
+    const stepIm = this.stepImDelay[this.delayPos];
+    const toneAt = this.toneDelay[this.delayPos];
+    this.stepReDelay[this.delayPos] = stepReIn;
+    this.stepImDelay[this.delayPos] = stepImIn;
+    this.toneDelay[this.delayPos] = this.currentTone;
     this.delay[this.delayPos] = input;
     this.sideDelay[this.delayPos] = Math.min(lo, hi);
     this.nearDelay[this.delayPos] = nearIn;
@@ -309,6 +443,7 @@ export class CwDecoder {
     this.open = this.frame < this.openUntil;
 
     const noiseMean = Math.sqrt((Math.PI * this.finder.noiseVar) / samples);
+    this.noiseMean = noiseMean;
     const minOn = Math.max(noiseMean * NOISE_FLOOR, side * SIDE_RATIO, near * NEAR_RATIO, avoid * AVOID_RATIO);
     const raw = this.slicer.update(m, this.open, minOn, noiseMean);
 
@@ -321,6 +456,10 @@ export class CwDecoder {
     if (this.key) {
       this.markSum += m;
       this.markFrames++;
+      this.markRe += stepRe;
+      this.markIm += stepIm;
+      this.markTone += toneAt;
+      this.markToneFrames++;
     }
     if (raw !== this.key) {
       this.pending++;
@@ -333,6 +472,10 @@ export class CwDecoder {
         this.pending = 0;
         this.markSum = 0;
         this.markFrames = 0;
+        this.markRe = 0;
+        this.markIm = 0;
+        this.markTone = 0;
+        this.markToneFrames = 0;
       }
     } else {
       this.pending = 0;

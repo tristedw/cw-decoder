@@ -50,6 +50,9 @@ export class ToneDetector {
   private head = 0;
   private len = 8;
   private sinceResum = 0;
+  // tone channel output one frame back, for the phase step
+  private prevI = 0;
+  private prevQ = 0;
 
   constructor(
     private sampleRate: number,
@@ -106,6 +109,8 @@ export class ToneDetector {
   reset() {
     for (const c of this.ch) c.reset();
     this.count = 0;
+    this.prevI = 0;
+    this.prevQ = 0;
   }
 
   private resum() {
@@ -124,8 +129,14 @@ export class ToneDetector {
   }
 
   // out gets the tone magnitude, the two far side magnitudes, the louder of
-  // the two near ones and the avoid channel, 0 when nothing is being avoided
-  process(x: Float32Array, out: (mag: number, lo: number, hi: number, near: number, avoid: number) => void) {
+  // the two near ones and the avoid channel, 0 when nothing is being avoided.
+  // stepRe and stepIm are the tone output times the last one conjugated. its
+  // angle is how far the phase turned in one frame, which gives how far off
+  // the tone the station really is, to a few Hz over one mark
+  process(
+    x: Float32Array,
+    out: (mag: number, lo: number, hi: number, near: number, avoid: number, stepRe: number, stepIm: number) => void,
+  ) {
     const [a, b, c, d, e, f] = this.ch;
     for (let i = 0; i < x.length; i++) {
       const v = x[i];
@@ -160,7 +171,13 @@ export class ToneDetector {
       if (++this.sinceResum > 4096) this.resum();
 
       const n = this.len;
-      out(mag(a, n), mag(b, n), mag(c, n), Math.max(mag(d, n), mag(e, n)), this.avoidHz === null ? 0 : mag(f, n));
+      const zi = a.sumI / n;
+      const zq = a.sumQ / n;
+      const stepRe = zi * this.prevI + zq * this.prevQ;
+      const stepIm = zq * this.prevI - zi * this.prevQ;
+      this.prevI = zi;
+      this.prevQ = zq;
+      out(mag(a, n), mag(b, n), mag(c, n), Math.max(mag(d, n), mag(e, n)), this.avoidHz === null ? 0 : mag(f, n), stepRe, stepIm);
     }
   }
 }

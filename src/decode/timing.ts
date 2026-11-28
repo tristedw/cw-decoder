@@ -120,6 +120,27 @@ export class MorseTimer {
     this.applySpace(ms);
   }
 
+  // somebody else started sending on about the same tone. whatever was being
+  // built belongs to the last station, so finish it off as its own word
+  // tail is how many of the latest marks already belong to the new one,
+  // when its first marks were too short to tell apart
+  stationChange(tail = 0) {
+    if (this.acquiring) return;
+    const n = Math.min(tail, this.els.length);
+    const keepEls = this.els.slice(this.els.length - n);
+    const keepGaps = n > 1 ? this.gaps.slice(-(n - 1)) : [];
+    this.els = this.els.slice(0, this.els.length - n);
+    this.gaps = this.gaps.slice(0, Math.max(0, this.els.length - 1));
+    if (!this.els.length) this.clearChar();
+    this.applySpace(10 * this.unit);
+    this.wordDone = true;
+    if (keepEls.length) {
+      this.els = keepEls;
+      this.gaps = keepGaps;
+      this.charDone = false;
+    }
+  }
+
   // key is up and has been for ms so far
   idle(ms: number) {
     if (this.acquiring) {
