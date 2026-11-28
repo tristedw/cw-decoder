@@ -1,6 +1,55 @@
-# cw-decoder
+# CW Decoder
 
-Decodes CW (morse) from live receiver audio in the browser. Built for an Icom IC-756PROII feeding audio into a Mac, but any rig or audio source works.
+Decodes morse code (CW) from radio audio, live in the browser. Built for copying contests off an Icom IC-756PROII, but anything that makes a CW tone works: a rig into the line in, a headphone held up to a laptop mic, or a recording.
+
+**Live:** [tristedw.ca/cw-decoder](https://tristedw.ca/cw-decoder/)
+
+Made by Tristan Edwards, VE7TXK.
+
+## What it does
+
+- **Copies the strongest station** and shows it big, with the dits and dahs of the letter coming in drawn live.
+- **Decodes the whole band at once.** Every other keyed signal gets its own lane with its tone, speed and text. Click a lane to follow that station.
+- **Follows contest pileups.** Works out who is running from CQ TEST, then logs each QSO as it happens: the caller, the exchange each way (cut numbers like TT1 included), dupes, the stations still calling, and the QSO rate. Export the log as ADIF for logging software or as CSV.
+- **Heard list.** Every callsign copied, with country, how many times and when. Click one to see every QSO it was part of, or look it up on QRZ.
+- **Knows what it is unsure of.** Each character gets a confidence from its signal strength and how cleanly its marks were timed. Unsure ones show dimmed, and words that look like noise (lone E and T, E/I mush, pileup junk) are cleared before they reach the screen. Hide noise off shows everything.
+- **Decodes recordings.** Drop a WAV, MP3 or M4A on the page.
+- **Records samples.** Record, or save the last 60 seconds after the fact, straight to a WAV.
+- **Works on phones**, and nothing leaves the device. No server, no accounts, no tracking.
+
+## How it works
+
+```
+audio -> tone finder (FFT) -> mixers + boxcar filters -> squelch + slicer
+      -> timing and speed -> character decode -> word filter -> text
+                                                            -> contest tracker
+```
+
+Everything runs in an AudioWorklet so the page never stalls it. The decoder in `src/decode` has no DOM in it and runs in node for the tests.
+
+- **Tone finder.** Picks keyed signals out of the spectrum. Steady carriers and birdies are skipped since they never drop to the noise floor between elements. Noise is measured locally around each tone, mic audio is far from flat.
+- **Detector.** Mixes the tone down with a rotating phasor and runs a boxcar sized to the sending speed. Reference channels either side catch broadband clicks and static crashes, channels at the filter's first null catch a nearby station leaking in, and after a handoff between stations the one just left gets its own channel.
+- **Squelch.** Envelope energy over a centered window against the noise floor from the FFT, calibrated so pure noise reads 1.0.
+- **Slicer.** Averages the level while key down and key up and puts the threshold between them, which holds up in noise and through fading far better than peak trackers. Tracks the level of the station being followed so weak callers and noise in the gaps score low.
+- **Timing.** Splits recent marks into dit and dah clusters with medians, so blips and stretched elements do not drag the speed around. While learning a new signal it records the audio, then runs it through again once the speed is known so the first letters come out right.
+- **Character decode.** Bad patterns get the cheapest fix (flip the least certain mark, or split at a gap that was nearly a letter gap) instead of a `*`.
+- **Contest tracker.** Matches words to stations by tone and by the order of a QSO, since callers often sit within a few Hz of the run station.
+
+## Accuracy
+
+Synthetic test set, character error rate, SNR in 2.5 kHz:
+
+| Condition | CER |
+| --- | --- |
+| Clean, 5 to 50 wpm | 0% |
+| 3 dB | 0% |
+| 0 dB | about 1% |
+| -3 dB | about 3% |
+| -6 dB | about 15% |
+| 6 dB with 15 dB fades | about 2% |
+| Hand sent timing, heavy weighting | 0 to 2% |
+
+Then tuned against real CQ WW CW pileups off the air.
 
 ## Run it
 
@@ -9,69 +58,21 @@ npm install
 npm run dev
 ```
 
-Open the local link in Chrome. Chrome is the one to use: Safari does not fully turn off its mic processing even when asked, and that processing eats steady tones.
-
-Pick the input, press **Start**. Or drop a recording on the page, or use **Open file**, to decode it.
-
-## What it does
-
-- Decodes the strongest keyed signal and shows it big, with the dits and dahs of the letter coming in shown live.
-- **On the band**: every other station gets its own lane with tone, speed and text. Click one to follow it.
-- **Heard**: callsigns pulled out of everything copied, with how often and where. Click one to look it up on QRZ.
-- Every character gets a confidence. Unsure ones show dimmed, and words that look like noise (lone E and T, E/I mush, pileup junk) get cleared. **Hide noise** off shows everything.
-- Skips steady carriers and birdies, ignores clicks and static crashes, and ignores a nearby station leaking in.
-- Remembers the input you picked.
-
-## Recording samples
-
-Real audio is what the decoder gets tuned on.
-
-- **Record** starts the mic if needed and records until you press it again. Up to 5 minutes.
-- **Save last 60 s** grabs the last minute after the fact, handy right after it botches something.
-
-On the local dev server both save straight into `samples/`. Anywhere else they download. Run them through the decoder with:
+Open the local link in Chrome. Safari keeps some of its mic processing on even when asked not to, and that processing eats steady tones. On a Mac mic, set Mic Mode to Standard.
 
 ```
-npm run decode samples/*.wav
+npm test                          # test suite
+npm run bench                     # error rate per synthetic case
+npm run decode samples/*.wav      # decode recordings from the command line
+npm run build                     # static build in dist/
 ```
 
-## Using the Mac mic
+On the dev server, recordings save straight into `samples/`. Everywhere else they download.
 
-Holding a headphone up to the built in mic works for now.
+## Stack
 
-- macOS Control Center, Mic Mode: set it to **Standard**. Voice Isolation and Wide Spectrum will filter the tone out.
-- Keep the headphone close and the room quiet. Turn the radio down if the meter says clipping.
-- A good signal shows up as a bright line on the waterfall and the tone readout settles near your CW pitch.
+TypeScript, Vite, Web Audio with an AudioWorklet, Vitest. No framework, no runtime dependencies.
 
-## How it works
+## License
 
-```
-audio -> tone finder (FFT) -> mix down + boxcar filter -> envelope
-      -> squelch + slicer (key up/down) -> timing -> morse lookup -> text
-```
-
-All of it runs in an AudioWorklet so the UI can not stall it. The decoder in `src/decode` has no DOM in it and runs in node for the tests.
-
-- Finds the strongest steady tone between 300 and 1200 Hz. Click the waterfall or use the arrow keys on it to pick a tone by hand.
-- Learns the speed (5 to 50 wpm) from the last couple dozen marks. While learning a new signal it records the audio, then runs it through again once the speed is known so the first characters come out right.
-- Squelch compares envelope energy to the noise floor measured off the spectrum, so it stays quiet on noise alone and does not print junk after a station stops.
-- Two reference channels 200 Hz either side of the tone. CW is narrow, clicks and static crashes are not, so anything that lights up the sides too does not key it. A lone blip or two after a quiet spell is dropped.
-
-## Tests
-
-```
-npm test        # full suite
-npm run bench   # error rate per test case, handy when tuning
-```
-
-Synthetic CW with noise, fading, sloppy timing, weighting and speed changes. Current numbers, character error rate, SNR in 2.5 kHz:
-
-| Condition | CER |
-| --- | --- |
-| Clean, 5 to 50 wpm | 0% |
-| 0 dB | under 1% |
-| -3 dB | about 6% |
-| -6 dB | about 20% |
-| 6 dB with 15 dB fades | about 6% |
-
-Plan and notes in [docs/PLAN.md](docs/PLAN.md).
+All rights reserved. Copyright Tristan Edwards, VE7TXK.

@@ -34,4 +34,6 @@ function saveSamples(): Plugin {
   };
 }
 
-export default defineConfig({ plugins: [saveSamples()] });
+// relative paths so the build works from any folder, tristedw.ca/cw-decoder/
+// and GitHub Pages alike
+export default defineConfig({ base: './', plugins: [saveSamples()] });

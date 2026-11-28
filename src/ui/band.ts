@@ -1,11 +1,15 @@
 import type { LaneUpdate } from '../decode/skimmer';
-import { CallSpotter } from '../decode/callsign';
+import { WordSplitter, isCallsign } from '../decode/callsign';
+import { ContestTracker, toAdif, toCsv, type Qso } from '../decode/contest';
+import { countryOf } from '../decode/prefix';
 
 type LaneState = { id: number; tone: number; wpm: number; learning: boolean; text: string };
 type Heard = { call: string; count: number; tone: number; last: number };
+type Tab = 'band' | 'heard' | 'log';
 
 const LANE_TEXT = 200;
-const HEARD_ROWS = 40;
+const HEARD_ROWS = 60;
+const LOG_ROWS = 200;
 
 function ago(ms: number): string {
   const s = Math.round(ms / 1000);
@@ -15,44 +19,121 @@ function ago(ms: number): string {
   return m < 60 ? `${m} min` : `${Math.round(m / 60)} h`;
 }
 
-// The side panel: every other station being decoded, and a log of the
-// callsigns pulled out of everything that gets copied.
+function clock(t: number): string {
+  const d = new Date(t);
+  return `${String(d.getUTCHours()).padStart(2, '0')}${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function download(name: string, body: string, type: string) {
+  const url = URL.createObjectURL(new Blob([body], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function stamp(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// The side panel. Band lists every other station being decoded, Heard is
+// every callsign pulled out of the copy, and Log follows a contest run: who
+// is running, who is calling, and each QSO with its exchange.
 export class Band {
   private lanes = new Map<number, LaneState>();
-  private spotters = new Map<string, CallSpotter>();
+  private splitters = new Map<string, WordSplitter>();
   private tones = new Map<string, number>();
   private heard = new Map<string, Heard>();
+  private tracker = new ContestTracker(() => (this.dirty = true));
+  private filterCall: string | null = null;
+  private tab: Tab = 'band';
   private lastRender = 0;
   private dirty = true;
 
+  private lanesEl = $<HTMLUListElement>('lanes');
+  private lanesEmpty = $('lanesEmpty');
+  private heardBody = $<HTMLTableSectionElement>('heard');
+  private heardTable = $<HTMLTableElement>('heardTable');
+  private heardEmpty = $('heardEmpty');
+  private heardCount = $('heardCount');
+  private logBody = $<HTMLTableSectionElement>('log');
+  private logTable = $<HTMLTableElement>('logTable');
+  private logEmpty = $('logEmpty');
+  private logCount = $('logCount');
+  private runCall = $('runCall');
+  private runCountry = $('runCountry');
+  private qsoCount = $('qsoCount');
+  private rate = $('rate');
+  private pileup = $('pileup');
+  private logTitle = $('logTitle');
+  private showAll = $<HTMLButtonElement>('showAll');
+  private qrz = $<HTMLAnchorElement>('qrz');
+  private markers = $('laneMarkers');
+
   constructor(
-    private els: {
-      lanes: HTMLUListElement;
-      lanesEmpty: HTMLElement;
-      heard: HTMLTableSectionElement;
-      heardTable: HTMLTableElement;
-      heardEmpty: HTMLElement;
-      clearHeard: HTMLButtonElement;
-      markers: HTMLElement;
-    },
     private fMin: number,
     private fMax: number,
     onPick: (hz: number) => void,
   ) {
-    els.lanes.addEventListener('click', (e) => {
+    this.lanesEl.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-tone]');
       if (b) onPick(Number(b.dataset.tone));
     });
-    els.clearHeard.addEventListener('click', () => {
-      this.heard.clear();
-      this.dirty = true;
+    this.heardBody.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-call]');
+      if (b) this.showCall(b.dataset.call!);
+    });
+    this.logBody.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-call]');
+      if (b) this.showCall(b.dataset.call!);
+    });
+    this.pileup.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-call]');
+      if (b) this.showCall(b.dataset.call!);
+    });
+    for (const t of ['band', 'heard', 'log'] as Tab[]) {
+      $(`tab-${t}`).addEventListener('click', () => this.setTab(t));
+    }
+    $('tablist').addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const order: Tab[] = ['band', 'heard', 'log'];
+      const i = order.indexOf(this.tab);
+      const next = order[(i + (e.key === 'ArrowRight' ? 1 : order.length - 1)) % order.length];
+      this.setTab(next);
+      $(`tab-${next}`).focus();
+    });
+    this.showAll.addEventListener('click', () => {
+      this.filterCall = null;
       this.render(performance.now(), true);
     });
+    $('clearHeard').addEventListener('click', () => {
+      this.heard.clear();
+      this.render(performance.now(), true);
+    });
+    $('clearLog').addEventListener('click', () => {
+      this.tracker.clear();
+      this.filterCall = null;
+      this.render(performance.now(), true);
+    });
+    $('exportAdif').addEventListener('click', () => download(`cw-log-${stamp()}.adi`, toAdif(this.tracker.qsos), 'text/plain'));
+    $('exportCsv').addEventListener('click', () => download(`cw-log-${stamp()}.csv`, toCsv(this.tracker.qsos), 'text/csv'));
   }
 
   // text committed by the main decoder
   main(text: string, conf: number[], tone: number | null) {
-    if (tone !== null) this.spot('main', text, conf, tone);
+    if (tone !== null) this.feed('main', text, conf, tone);
   }
 
   lanesUpdate(updates: LaneUpdate[]) {
@@ -70,41 +151,64 @@ export class Band {
       l.learning = u.learning;
       if (u.text) {
         l.text = (l.text + u.text).slice(-LANE_TEXT);
-        this.spot(`lane${u.id}`, u.text, u.conf, u.tone);
+        this.feed(`lane${u.id}`, u.text, u.conf, u.tone);
         this.dirty = true;
       }
     }
     for (const id of [...this.lanes.keys()]) {
       if (seen.has(id)) continue;
       this.lanes.delete(id);
-      this.spotters.delete(`lane${id}`);
+      this.splitters.delete(`lane${id}`);
       this.dirty = true;
     }
   }
 
+  // jump to the log for one callsign, every QSO it was part of
+  showCall(call: string) {
+    this.filterCall = call;
+    this.setTab('log');
+  }
+
   reset() {
     this.lanes.clear();
-    this.spotters.clear();
-    this.dirty = true;
+    this.splitters.clear();
     this.render(performance.now(), true);
   }
 
   render(now: number, force = false) {
-    // the last heard column ticks over even when nothing new came in
+    // the time columns tick over even when nothing new came in
     if (!force && !this.dirty && now - this.lastRender < 5000) return;
     if (!force && now - this.lastRender < 250) return;
     this.lastRender = now;
     this.dirty = false;
     this.renderLanes();
     this.renderHeard();
+    this.renderLog();
   }
 
-  private spot(key: string, text: string, conf: number[], tone: number) {
+  private setTab(t: Tab) {
+    this.tab = t;
+    for (const x of ['band', 'heard', 'log'] as Tab[]) {
+      const on = x === t;
+      $(`tab-${x}`).setAttribute('aria-selected', String(on));
+      $(`tab-${x}`).tabIndex = on ? 0 : -1;
+      $(`panel-${x}`).hidden = !on;
+    }
+    this.render(performance.now(), true);
+  }
+
+  private feed(key: string, text: string, conf: number[], tone: number) {
     this.tones.set(key, tone);
-    let s = this.spotters.get(key);
+    let s = this.splitters.get(key);
     if (!s) {
-      s = new CallSpotter((call) => this.addCall(call, this.tones.get(key) ?? tone));
-      this.spotters.set(key, s);
+      s = new WordSplitter((word, sure) => {
+        const t = this.tones.get(key) ?? tone;
+        if (sure && isCallsign(word)) this.addCall(word, t);
+        // the contest log takes unsure words too, an exchange is often
+        // just good enough
+        this.tracker.push({ text: word, tone: t, time: Date.now() });
+      });
+      this.splitters.set(key, s);
     }
     s.push(text, conf);
   }
@@ -118,44 +222,40 @@ export class Band {
     this.dirty = true;
   }
 
+  private callButton(call: string, cls = 'call-link') {
+    const b = el('button', cls, call);
+    b.type = 'button';
+    b.dataset.call = call;
+    b.title = `Show every QSO with ${call}`;
+    return b;
+  }
+
   private renderLanes() {
     const lanes = [...this.lanes.values()].sort((a, b) => a.tone - b.tone);
-    this.els.lanesEmpty.hidden = lanes.length > 0;
-    this.els.lanes.replaceChildren(
+    this.lanesEmpty.hidden = lanes.length > 0;
+    this.lanesEl.replaceChildren(
       ...lanes.map((l) => {
-        const li = document.createElement('li');
-        const b = document.createElement('button');
+        const li = el('li');
+        const b = el('button', 'lane');
         b.type = 'button';
-        b.className = 'lane';
         b.dataset.tone = String(Math.round(l.tone));
         b.setAttribute('aria-label', `Follow the station at ${Math.round(l.tone)} Hz`);
-        const head = document.createElement('span');
-        head.className = 'lane-head';
-        const tone = document.createElement('span');
-        tone.className = 'lane-tone';
-        tone.textContent = `${Math.round(l.tone)} Hz`;
-        const wpm = document.createElement('span');
-        wpm.className = 'lane-wpm';
-        wpm.textContent = l.learning ? 'learning speed' : `${Math.round(l.wpm)} wpm`;
-        head.append(tone, wpm);
-        const text = document.createElement('span');
-        text.className = 'lane-text';
+        const head = el('span', 'lane-head');
+        head.append(
+          el('span', 'lane-tone', `${Math.round(l.tone)} Hz`),
+          el('span', 'lane-wpm', l.learning ? 'learning speed' : `${Math.round(l.wpm)} wpm`),
+        );
+        const text = el('span', 'lane-text');
         const t = l.text.trim();
-        if (t) {
-          const inner = document.createElement('span');
-          inner.textContent = t.slice(-60);
-          text.append(inner);
-        }
+        if (t) text.append(el('span', undefined, t.slice(-60)));
         b.append(head, text);
         li.append(b);
         return li;
       }),
     );
-
-    this.els.markers.replaceChildren(
+    this.markers.replaceChildren(
       ...lanes.map((l) => {
-        const m = document.createElement('div');
-        m.className = 'lane-marker';
+        const m = el('div', 'lane-marker');
         m.style.left = `${((l.tone - this.fMin) / (this.fMax - this.fMin)) * 100}%`;
         return m;
       }),
@@ -163,31 +263,71 @@ export class Band {
   }
 
   private renderHeard() {
-    const rows = [...this.heard.values()].sort((a, b) => b.last - a.last).slice(0, HEARD_ROWS);
+    const all = [...this.heard.values()];
+    this.heardCount.textContent = all.length ? String(all.length) : '';
+    const rows = all.sort((a, b) => b.last - a.last).slice(0, HEARD_ROWS);
     const any = rows.length > 0;
-    this.els.heardTable.hidden = !any;
-    this.els.heardEmpty.hidden = any;
-    this.els.clearHeard.hidden = !any;
+    this.heardTable.hidden = !any;
+    this.heardEmpty.hidden = any;
+    $('clearHeard').hidden = !any;
+    if (this.tab !== 'heard') return;
     const now = Date.now();
-    this.els.heard.replaceChildren(
+    this.heardBody.replaceChildren(
       ...rows.map((h) => {
-        const tr = document.createElement('tr');
-        const call = document.createElement('td');
-        const a = document.createElement('a');
-        a.href = `https://www.qrz.com/db/${encodeURIComponent(h.call)}`;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        a.textContent = h.call;
-        a.title = `Look up ${h.call} on QRZ`;
-        call.append(a);
-        const cells = [String(h.count), `${Math.round(h.tone)} Hz`, ago(now - h.last)].map((v) => {
-          const td = document.createElement('td');
-          td.textContent = v;
-          return td;
-        });
-        tr.append(call, ...cells);
+        const tr = el('tr');
+        const call = el('td');
+        call.append(this.callButton(h.call));
+        tr.append(call, el('td', 'country', countryOf(h.call) ?? ''), el('td', undefined, String(h.count)), el('td', undefined, ago(now - h.last)));
         return tr;
       }),
     );
+  }
+
+  private renderLog() {
+    const now = Date.now();
+    const t = this.tracker;
+    const done = t.qsos.filter((q) => q.done);
+    this.logCount.textContent = done.length ? String(done.length) : '';
+    if (this.tab !== 'log') return;
+
+    const run = t.run;
+    this.runCall.textContent = run ? run.call : 'Nobody yet';
+    this.runCountry.textContent = run ? (countryOf(run.call) ?? '') : '';
+    const runDone = done.filter((q) => q.run === run?.call).length;
+    this.qsoCount.textContent = `${runDone} QSO${runDone === 1 ? '' : 's'}`;
+    this.rate.textContent = `${t.rate(now)} an hour`;
+
+    const calling = t.pileup(now);
+    this.pileup.replaceChildren(
+      ...(calling.length ? calling.slice(0, 12).map((c) => this.callButton(c.call, 'chip')) : [el('span', 'side-empty', 'Nobody right now')]),
+    );
+
+    const f = this.filterCall;
+    const list = (f ? t.qsos.filter((q) => q.call === f || q.run === f) : t.qsos).slice(-LOG_ROWS).reverse();
+    this.logTitle.textContent = f ? `QSOs with ${f}` : 'QSOs';
+    this.showAll.hidden = !f;
+    this.qrz.hidden = !f;
+    if (f) {
+      this.qrz.href = `https://www.qrz.com/db/${encodeURIComponent(f)}`;
+      const c = countryOf(f);
+      this.qrz.textContent = c ? `${c}, look up on QRZ` : 'Look up on QRZ';
+    }
+    this.logTable.hidden = list.length === 0;
+    this.logEmpty.hidden = list.length > 0;
+    this.logEmpty.textContent = f ? `No QSOs with ${f} yet.` : 'QSOs show up here once a run station starts working callers.';
+    this.logBody.replaceChildren(...list.map((q) => this.logRow(q, f)));
+  }
+
+  private logRow(q: Qso, f: string | null) {
+    const tr = el('tr');
+    if (!q.done) tr.className = 'open';
+    const call = el('td');
+    // filtered on the caller, show who worked them instead
+    const shown = f && q.call === f && q.run ? q.run : q.call;
+    call.append(this.callButton(shown));
+    if (q.dupe) call.append(el('span', 'tag', 'dupe'));
+    if (!q.done) call.append(el('span', 'tag', 'open'));
+    tr.append(el('td', 'time', clock(q.start)), call, el('td', undefined, q.sent.replace('5NN ', '')), el('td', undefined, q.rcvd.replace('5NN ', '')));
+    return tr;
   }
 }

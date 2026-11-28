@@ -1,3 +1,6 @@
+import '@fontsource/poppins/latin-400.css';
+import '@fontsource/poppins/latin-500.css';
+import '@fontsource/poppins/latin-600.css';
 import './style.css';
 import { Engine } from './audio/engine';
 import { listInputs } from './audio/devices';
@@ -5,6 +8,7 @@ import { encodeWav } from './audio/wav';
 import { Waterfall } from './ui/waterfall';
 import { Scope } from './ui/scope';
 import { Band } from './ui/band';
+import { isCallsign } from './decode/callsign';
 import type { Update } from './worklet/messages';
 
 const F_MIN = 200;
@@ -72,20 +76,7 @@ const levelText = $<HTMLParagraphElement>('levelText');
 
 const waterfall = new Waterfall($<HTMLCanvasElement>('waterfall'), F_MIN, F_MAX);
 const scope = new Scope($<HTMLCanvasElement>('scope'));
-const band = new Band(
-  {
-    lanes: $<HTMLUListElement>('lanes'),
-    lanesEmpty: $('lanesEmpty'),
-    heard: $<HTMLTableSectionElement>('heard'),
-    heardTable: $<HTMLTableElement>('heardTable'),
-    heardEmpty: $('heardEmpty'),
-    clearHeard: $<HTMLButtonElement>('clearHeard'),
-    markers: $('laneMarkers'),
-  },
-  F_MIN,
-  F_MAX,
-  (hz) => tuneTo(hz),
-);
+const band = new Band(F_MIN, F_MAX, (hz) => tuneTo(hz));
 
 let engine: Engine | null = null;
 let running = false;
@@ -135,21 +126,47 @@ function render() {
 
 // sure characters go in as plain text, unsure ones in a dimmed span. runs of
 // the same kind share a node
+// adds one character, sure ones as plain text and unsure ones dimmed. runs
+// of the same kind share a node
+function appendChar(ch: string, low: boolean) {
+  const last = decodedEl.lastChild;
+  const lastLow = last instanceof HTMLElement && last.classList.contains('low');
+  const lastText = last instanceof Text;
+  if (low && lastLow) last.textContent += ch;
+  else if (!low && lastText) last.textContent += ch;
+  else if (low) {
+    const span = document.createElement('span');
+    span.className = 'low';
+    span.textContent = ch;
+    decodedEl.append(span);
+  } else decodedEl.append(document.createTextNode(ch));
+  decoded += ch;
+}
+
+// callsigns copied cleanly become links to their QSOs in the log
 function appendText(s: string, conf: number[]) {
   const atBottom = textBox.scrollHeight - textBox.scrollTop - textBox.clientHeight < 32;
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === ' ' && (!decoded || decoded.endsWith(' '))) continue;
-    const low = s[i] !== ' ' && (conf[i] ?? 1) < LOW_CONF;
-    const last = decodedEl.lastChild;
-    const lastLow = last instanceof HTMLElement;
-    if (last && lastLow === low) last.textContent += s[i];
-    else if (low) {
-      const span = document.createElement('span');
-      span.className = 'low';
-      span.textContent = s[i];
-      decodedEl.append(span);
-    } else decodedEl.append(document.createTextNode(s[i]));
-    decoded += s[i];
+  const re = /[^ ]+| /g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s))) {
+    const tok = m[0];
+    if (tok === ' ') {
+      if (decoded && !decoded.endsWith(' ')) appendChar(' ', false);
+      continue;
+    }
+    const c = conf.slice(m.index, m.index + tok.length);
+    const sure = c.every((v) => (v ?? 1) >= LOW_CONF);
+    if (sure && isCallsign(tok)) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'call-word';
+      b.dataset.call = tok;
+      b.textContent = tok;
+      decodedEl.append(b);
+      decoded += tok;
+      continue;
+    }
+    for (let i = 0; i < tok.length; i++) appendChar(tok[i], (c[i] ?? 1) < LOW_CONF);
   }
   trimText();
   render();
@@ -522,6 +539,11 @@ fall.addEventListener('keydown', (e) => {
 });
 
 autoBtn.addEventListener('click', () => engine?.send({ type: 'tone', hz: null }));
+
+decodedEl.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-call]');
+  if (b) band.showCall(b.dataset.call!);
+});
 
 filterChk.addEventListener('change', () => {
   store(FILTER_KEY, filterChk.checked ? '1' : '0');

@@ -3,10 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>CW decoder</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap" rel="stylesheet" />
+    <title>CW decoder by VE7TXK</title>
+    <meta name="description" content="Decode morse code from radio audio right in the browser. Multi station decoding, callsign log and contest QSO tracking." />
+    <meta name="author" content="VE7TXK" />
+    <meta name="theme-color" content="#14191f" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
   </head>
   <body>
     <div class="app">
@@ -45,9 +46,7 @@
       <main class="copy">
         <div class="reader">
           <p id="status" class="status" role="alert" hidden></p>
-          <div id="text" class="text" aria-live="polite" aria-label="Decoded text">
-            <span id="decoded"></span><span id="pending" class="pending"></span><span id="cursor" class="cursor" aria-hidden="true"></span>
-          </div>
+          <div id="text" class="text" aria-live="polite" aria-label="Decoded text"><span id="decoded"></span><span id="pending" class="pending"></span><span id="cursor" class="cursor" aria-hidden="true"></span></div>
           <div id="empty" class="empty">
             <h1>Press Start to listen</h1>
             <p>Or drop a recording here to decode it.</p>
@@ -64,23 +63,58 @@
         </div>
 
         <aside class="band" aria-label="Band activity">
-          <section class="band-part">
-            <h2>On the band</h2>
+          <div id="tablist" class="tabs" role="tablist" aria-label="Band activity">
+            <button id="tab-band" type="button" role="tab" aria-selected="true" aria-controls="panel-band">Band</button>
+            <button id="tab-heard" type="button" role="tab" aria-selected="false" aria-controls="panel-heard" tabindex="-1">Heard <span id="heardCount" class="count"></span></button>
+            <button id="tab-log" type="button" role="tab" aria-selected="false" aria-controls="panel-log" tabindex="-1">Log <span id="logCount" class="count"></span></button>
+          </div>
+
+          <section id="panel-band" class="panel-body" role="tabpanel" aria-labelledby="tab-band">
             <ul id="lanes" class="lanes"></ul>
             <p id="lanesEmpty" class="side-empty">Other stations show up here. Click one to follow it.</p>
           </section>
-          <section class="band-part">
-            <div class="band-head">
-              <h2>Heard</h2>
-              <button id="clearHeard" type="button" class="link" hidden>Clear</button>
-            </div>
-            <table id="heardTable" class="heard" hidden>
+
+          <section id="panel-heard" class="panel-body" role="tabpanel" aria-labelledby="tab-heard" hidden>
+            <table id="heardTable" class="grid" hidden>
               <thead>
-                <tr><th scope="col">Call</th><th scope="col">Times</th><th scope="col">Tone</th><th scope="col">Last</th></tr>
+                <tr><th scope="col">Call</th><th scope="col">Country</th><th scope="col">Times</th><th scope="col">Last</th></tr>
               </thead>
               <tbody id="heard"></tbody>
             </table>
-            <p id="heardEmpty" class="side-empty">Callsigns show up here as they come in.</p>
+            <p id="heardEmpty" class="side-empty">Callsigns show up here as they come in. Click one to see its QSOs.</p>
+            <button id="clearHeard" type="button" class="link small" hidden>Clear heard list</button>
+          </section>
+
+          <section id="panel-log" class="panel-body" role="tabpanel" aria-labelledby="tab-log" hidden>
+            <dl class="runbox">
+              <div>
+                <dt>Running</dt>
+                <dd><span id="runCall">Nobody yet</span> <span id="runCountry" class="muted"></span></dd>
+              </div>
+              <div class="run-stats">
+                <dd id="qsoCount">0 QSOs</dd>
+                <dd id="rate" class="muted">0 an hour</dd>
+              </div>
+            </dl>
+            <h3>Calling</h3>
+            <div id="pileup" class="pileup"></div>
+            <div class="log-head">
+              <h3 id="logTitle">QSOs</h3>
+              <button id="showAll" type="button" class="link small" hidden>Show all</button>
+            </div>
+            <a id="qrz" class="qrz small" target="_blank" rel="noopener" hidden></a>
+            <table id="logTable" class="grid log" hidden>
+              <thead>
+                <tr><th scope="col">UTC</th><th scope="col">Call</th><th scope="col">Sent</th><th scope="col">Rcvd</th></tr>
+              </thead>
+              <tbody id="log"></tbody>
+            </table>
+            <p id="logEmpty" class="side-empty">QSOs show up here once a run station starts working callers.</p>
+            <div class="log-actions">
+              <button id="exportAdif" type="button" class="quiet">Export ADIF</button>
+              <button id="exportCsv" type="button" class="quiet">Export CSV</button>
+              <button id="clearLog" type="button" class="link small">Clear log</button>
+            </div>
           </section>
         </aside>
       </main>
@@ -117,6 +151,11 @@
           </div>
         </div>
       </section>
+
+      <footer class="credit">
+        <p>Made by <a href="https://www.qrz.com/db/VE7TXK" target="_blank" rel="noopener">VE7TXK</a></p>
+        <p>Runs in your browser. Audio never leaves your device.</p>
+      </footer>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

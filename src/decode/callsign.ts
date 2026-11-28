@@ -10,15 +10,14 @@ export function isCallsign(word: string): boolean {
   return CALL.test(word) && !NOT_CALLS.has(word);
 }
 
-// Pulls whole words out of a character stream and reports the callsigns.
-// A call only counts if every character in it came through with decent
-// confidence, so half decoded junk does not end up in the log.
-export class CallSpotter {
+// Splits a character stream into whole words. A word counts as sure only if
+// every character in it came through with decent confidence.
+export class WordSplitter {
   private word = '';
   private sure = true;
 
   constructor(
-    private onCall: (call: string) => void,
+    private onWord: (word: string, sure: boolean) => void,
     private minConf = 0.6,
   ) {}
 
@@ -35,8 +34,28 @@ export class CallSpotter {
   }
 
   finish() {
-    if (this.word && this.sure && isCallsign(this.word)) this.onCall(this.word);
+    if (this.word) this.onWord(this.word, this.sure);
     this.word = '';
     this.sure = true;
+  }
+}
+
+// Reports the callsigns in a character stream. Half decoded junk does not
+// count, every character has to be sure.
+export class CallSpotter {
+  private words: WordSplitter;
+
+  constructor(onCall: (call: string) => void, minConf = 0.6) {
+    this.words = new WordSplitter((w, sure) => {
+      if (sure && isCallsign(w)) onCall(w);
+    }, minConf);
+  }
+
+  push(text: string, conf: number[]) {
+    this.words.push(text, conf);
+  }
+
+  finish() {
+    this.words.finish();
   }
 }

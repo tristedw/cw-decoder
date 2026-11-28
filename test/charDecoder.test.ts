@@ -50,6 +50,7 @@ describe('keepWord', () => {
     expect(keepWord(['W', 'H', '7', 'T'], [0.7, 0.8, 0.9, 0.7])).toBe(true);
     expect(keepWord(['5', 'N', 'N'], [0.9, 0.9, 0.9])).toBe(true);
     expect(keepWord(['3', '1'], [0.8, 0.8])).toBe(true);
+    expect(keepWord(['7'], [0.8])).toBe(true);
     expect(keepWord(['T', 'U'], [0.7, 0.7])).toBe(true);
     expect(keepWord([...'<KN>'], [0.8, 0.8, 0.8, 0.8])).toBe(true);
     expect(keepWord([...'QUICK'], [0.9, 0.9, 0.9, 0.9, 0.9])).toBe(true);

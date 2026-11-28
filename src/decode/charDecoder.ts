@@ -92,9 +92,10 @@ export function keepWord(chars: string[], conf: number[]): boolean {
   const mean = conf.reduce((a, b) => a + b, 0) / n;
   if (mean < 0.45) return false;
   if (KNOWN.has(w) || /^<[A-Z]{2}>$/.test(w)) return true;
+  // zones and serials, a lone 7 after 5NN is real
+  if (/^[0-9]+$/.test(w)) return mean >= 0.6;
   if (n === 1) return SINGLE.has(w) && mean >= 0.6;
   if (w.includes(UNKNOWN) && n <= 4) return false;
-  if (/^[0-9]+$/.test(w)) return mean >= 0.6;
   if (isCallsign(w)) return true;
   const noisy = chars.filter((c) => NOISE_LETTERS.has(c)).length / n;
   if (n === 2) return noisy < 1 && mean >= 0.85;
