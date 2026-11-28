@@ -542,7 +542,7 @@ autoBtn.addEventListener('click', () => engine?.send({ type: 'tone', hz: null })
 
 decodedEl.addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-call]');
-  if (b) band.showCall(b.dataset.call!);
+  if (b) band.showCall(band.resolveCall(b.dataset.call!) ?? b.dataset.call!);
 });
 
 filterChk.addEventListener('change', () => {

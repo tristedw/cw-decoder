@@ -27,7 +27,7 @@ for (const path of process.argv.slice(2)) {
     tones.set(key, tone);
     let s = splitters.get(key);
     if (!s) {
-      s = new WordSplitter((w) => tracker.push({ text: w, tone: tones.get(key) ?? tone, time: t * 1000 }));
+      s = new WordSplitter((w, sure) => tracker.push({ text: w, tone: tones.get(key) ?? tone, time: t * 1000, sure }));
       splitters.set(key, s);
     }
     s.push(text, conf);

@@ -1,5 +1,5 @@
 import type { LaneUpdate } from '../decode/skimmer';
-import { WordSplitter, isCallsign } from '../decode/callsign';
+import { WordSplitter } from '../decode/callsign';
 import { ContestTracker, toAdif, toCsv, type Qso } from '../decode/contest';
 import { countryOf } from '../decode/prefix';
 
@@ -87,6 +87,18 @@ export class Band {
     private fMax: number,
     onPick: (hz: number) => void,
   ) {
+    this.tracker.book.onMerge((from, to) => {
+      const h = this.heard.get(from);
+      if (!h) return;
+      this.heard.delete(from);
+      const t = this.heard.get(to);
+      if (t) {
+        t.count += h.count;
+        t.last = Math.max(t.last, h.last);
+      } else this.heard.set(to, { ...h, call: to });
+      if (this.filterCall === from) this.filterCall = to;
+      this.dirty = true;
+    });
     this.lanesEl.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-tone]');
       if (b) onPick(Number(b.dataset.tone));
@@ -169,6 +181,11 @@ export class Band {
     this.setTab('log');
   }
 
+  // the known calls, so the copy on screen can point at the right one
+  resolveCall(word: string): string | null {
+    return this.tracker.book.fix(word, false);
+  }
+
   reset() {
     this.lanes.clear();
     this.splitters.clear();
@@ -203,10 +220,11 @@ export class Band {
     if (!s) {
       s = new WordSplitter((word, sure) => {
         const t = this.tones.get(key) ?? tone;
-        if (sure && isCallsign(word)) this.addCall(word, t);
         // the contest log takes unsure words too, an exchange is often
-        // just good enough
-        this.tracker.push({ text: word, tone: t, time: Date.now() });
+        // just good enough. it also fixes calls with the start clipped off
+        this.tracker.push({ text: word, tone: t, time: Date.now(), sure });
+        const call = this.tracker.book.fix(word, false);
+        if (sure && call) this.addCall(call, t);
       });
       this.splitters.set(key, s);
     }

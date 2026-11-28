@@ -1,7 +1,7 @@
-import { isCallsign } from './callsign';
+import { CallBook, isCallsign } from './callsign';
 
 // a committed word and where it came from
-export type Word = { text: string; tone: number; time: number };
+export type Word = { text: string; tone: number; time: number; sure?: boolean };
 
 export type Qso = {
   id: number;
@@ -64,11 +64,15 @@ export class ContestTracker {
   private seqs = new Map<string, Seq>();
   private nextId = 1;
   private pendingRst = new Map<string, boolean>();
+  // every call heard, for fixing ones with the start clipped off
+  readonly book = new CallBook();
 
-  constructor(private onChange: () => void = () => {}) {}
+  constructor(private onChange: () => void = () => {}) {
+    this.book.onMerge((from, to) => this.rename(from, to));
+  }
 
   push(w: Word) {
-    const text = w.text.toUpperCase();
+    let text = w.text.toUpperCase();
     if (!text) return;
     // TU and a call run together, TUWH7T
     const glued = /^TU([A-Z0-9/]+)$/.exec(text);
@@ -77,6 +81,7 @@ export class ContestTracker {
       this.push({ ...w, text: glued[1] });
       return;
     }
+    text = this.book.fix(text, w.sure ?? true) ?? text;
     this.expire(w.time);
     const fromRun = this.run !== null && Math.abs(w.tone - this.run.tone) < SAME_STATION_HZ;
     const key = fromRun ? 'run' : `t${Math.round(w.tone / SAME_STATION_HZ)}`;
@@ -115,12 +120,36 @@ export class ContestTracker {
   }
 
   clear() {
+    this.book.clear();
     this.run = null;
     this.qsos = [];
     this.callers.clear();
     this.current = null;
     this.seqs.clear();
     this.pendingRst.clear();
+    this.onChange();
+  }
+
+  // a call turned out to be a clipped copy of a longer one, E7NW was VE7NW
+  private rename(from: string, to: string) {
+    for (const q of this.qsos) if (q.call === from) q.call = to;
+    if (this.run?.call === from) this.run.call = to;
+    const c = this.callers.get(from);
+    if (c) {
+      this.callers.delete(from);
+      const t = this.callers.get(to);
+      if (t) {
+        t.count += c.count;
+        t.last = Math.max(t.last, c.last);
+      } else this.callers.set(to, { ...c, call: to });
+    }
+    // the rename can turn a QSO into a dupe of an earlier one
+    const seen = new Set<string>();
+    for (const q of this.qsos) {
+      const k = `${q.run}|${q.call}`;
+      q.dupe = seen.has(k);
+      if (q.done) seen.add(k);
+    }
     this.onChange();
   }
 
