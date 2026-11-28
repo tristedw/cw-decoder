@@ -70,6 +70,13 @@ export class ContestTracker {
   push(w: Word) {
     const text = w.text.toUpperCase();
     if (!text) return;
+    // TU and a call run together, TUWH7T
+    const glued = /^TU([A-Z0-9/]+)$/.exec(text);
+    if (glued && isCallsign(glued[1])) {
+      this.push({ ...w, text: 'TU' });
+      this.push({ ...w, text: glued[1] });
+      return;
+    }
     this.expire(w.time);
     const fromRun = this.run !== null && Math.abs(w.tone - this.run.tone) < SAME_STATION_HZ;
     const key = fromRun ? 'run' : `t${Math.round(w.tone / SAME_STATION_HZ)}`;
@@ -79,7 +86,10 @@ export class ContestTracker {
     if (seq.words.length > 8) seq.words.shift();
 
     // CQ TEST WH7T, TEST WH7T, TU WH7T: whoever sends that is running
-    if (isCallsign(text) && (prev === 'CQ' || prev === 'TEST' || prev === 'DE' || (prev === 'TU' && fromRun))) {
+    // TU WH7T also counts when nobody is known to be running yet, CQ TEST
+    // often gets lost in the noise
+    const tuRun = prev === 'TU' && (fromRun || this.run === null);
+    if (isCallsign(text) && (prev === 'CQ' || prev === 'TEST' || prev === 'DE' || tuRun)) {
       this.setRun(text, w.tone);
       return;
     }

@@ -51,6 +51,17 @@ describe('contest tracker', () => {
     expect(q?.rcvd).toBe('5NN 3');
   });
 
+  it('picks up the run station from TU and a call, glued or not', () => {
+    const t = new ContestTracker();
+    const clock = { t: 0 };
+    say(t, RUN, 'TUWH7T', clock);
+    expect(t.run?.call).toBe('WH7T');
+    say(t, RUN, 'K1MC 5NN 31', clock);
+    say(t, 640, '5NN 5', clock);
+    say(t, RUN, 'TU WH7T', clock);
+    expect(t.qsos.filter((q) => q.done).map((q) => q.call)).toEqual(['K1MC']);
+  });
+
   it('flags a station worked twice as a dupe', () => {
     const t = new ContestTracker();
     const clock = { t: 0 };
