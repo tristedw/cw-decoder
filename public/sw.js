@@ -17,9 +17,11 @@ self.addEventListener('install', (e) => {
       const more = new Set();
       for (const a of assets) {
         const text = await (await c.match(a)).text();
-        for (const m of text.matchAll(/assets\/[\w.-]+\.(?:js|woff2)/g)) more.add(`./${m[0]}`);
+        // built files are named relative to the assets folder, processor-AbC123xy.js
+        for (const m of text.matchAll(/[\w-]+-[\w-]{8}\.(?:js|woff2)/g)) more.add(`./assets/${m[0]}`);
       }
-      await c.addAll([...more].filter((a) => !assets.includes(a)));
+      // one odd match should not sink the whole install
+      await Promise.all([...more].filter((a) => !assets.includes(a)).map((a) => c.add(a).catch(() => {})));
     }),
   );
   self.skipWaiting();
