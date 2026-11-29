@@ -19,6 +19,7 @@ function clock(t: number) {
 // Each swapped word explains itself on hover, focus or tap.
 export class Translator {
   private lines: Line[] = [];
+  private cleared: Line[] = [];
   private tone = 0;
   private words: WordSplitter;
   private dirty = false;
@@ -68,7 +69,18 @@ export class Translator {
   }
 
   clear() {
+    this.cleared = this.lines;
     this.lines = [];
+    this.dirty = true;
+    this.render(true);
+  }
+
+  // brings back what the last clear took away, ahead of anything since
+  undo() {
+    this.lines = [...this.cleared, ...this.lines].slice(-MAX_LINES);
+    for (const l of this.lines) l.stale = true;
+    this.cleared = [];
+    this.dirty = true;
     this.render(true);
   }
 

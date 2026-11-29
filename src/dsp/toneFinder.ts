@@ -9,7 +9,8 @@ const VOICE_HIGH: [number, number] = [2000, 3800];
 const VOICE_RATIO = 10 ** (9 / 10);
 const VOICE_RISE = 0.01;
 const VOICE_VS_TONE = 10 ** (-30 / 10);
-const VOICE_HOLD_FRAMES = 3; // and stay there for about a third of a second
+const VOICE_HOLD_FRAMES = 6;
+const VOICE_MIN_FRAMES = 2; // and stay there for about a third of a second
 const SMOOTH = 0.3;
 const NOISE_CAL = 1.07;
 // noise is measured this far either side of a tone, mic audio is far from
@@ -73,6 +74,8 @@ export class ToneFinder {
   // someone talking near the mic, see voiceCheck
   voice = false;
   private voiceHold = 0;
+  private lowRun = 0;
+  private highRun = 0;
   private lowFloor = 0;
   private highFloor = 0;
   private lowK: [number, number];
@@ -116,6 +119,8 @@ export class ToneFinder {
     this.peaks = [];
     this.voice = false;
     this.voiceHold = 0;
+    this.lowRun = 0;
+    this.highRun = 0;
     if (this.auto) this.tone = null;
   }
 
@@ -277,7 +282,11 @@ export class ToneFinder {
     for (let k = this.lo; k <= this.hi; k++) top = Math.max(top, this.re[k] * this.re[k] + this.im[k] * this.im[k]);
     const real = (p: number, [a, b]: [number, number]) => p * (b - a + 1) > top * VOICE_VS_TONE;
     const over = (p: number, floor: number, k: [number, number]) => floor > 0 && p > floor * VOICE_RATIO && real(p, k);
-    const hit = over(low, this.lowFloor, this.lowK) || over(high, this.highFloor, this.highK);
+    // a voice holds up for a few frames. a bump, click or one loud bit of
+    // room noise is gone in one, so that alone never counts
+    this.lowRun = over(low, this.lowFloor, this.lowK) ? this.lowRun + 1 : 0;
+    this.highRun = over(high, this.highFloor, this.highK) ? this.highRun + 1 : 0;
+    const hit = this.lowRun >= VOICE_MIN_FRAMES || this.highRun >= VOICE_MIN_FRAMES;
     // floors drop straight away and creep up slowly, so a voice does not
     // become the new normal over a few words
     const track = (floor: number, p: number) => (floor <= 0 || p < floor ? p : floor + (p - floor) * VOICE_RISE);

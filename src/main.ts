@@ -589,6 +589,7 @@ copyBtn.addEventListener('click', async () => {
 });
 
 clearBtn.addEventListener('click', () => {
+  translator.clear();
   if (!decoded) return;
   cleared = decoded;
   clearedNodes = [...decodedEl.childNodes];
@@ -605,6 +606,7 @@ clearBtn.addEventListener('click', () => {
 });
 
 undoBtn.addEventListener('click', () => {
+  translator.undo();
   decodedEl.prepend(...clearedNodes);
   decoded = cleared + decoded;
   trimText();

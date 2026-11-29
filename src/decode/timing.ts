@@ -17,6 +17,25 @@ const MAX_DIT = 240;
 const MAX_WORD = 16;
 // marks this much shorter than a dit are noise once the speed is known
 const BLIP_DITS = 0.5;
+// dah to dit ratio past this is not one station's keying
+const MAX_DAH_RATIO = 4.5;
+
+// two cluster split of sorted log lengths, medians of each side
+function twoMeans(logs: number[]): [number, number] | null {
+  if (logs.length < 4) return null;
+  let a = logs[0];
+  let b = logs[logs.length - 1];
+  if (b - a < Math.log(1.6)) return null;
+  for (let it = 0; it < 8; it++) {
+    const mid = (a + b) / 2;
+    const lo = logs.filter((l) => l < mid);
+    const hi = logs.filter((l) => l >= mid);
+    if (!lo.length || !hi.length) return null;
+    a = median(lo);
+    b = median(hi);
+  }
+  return [a, b];
+}
 
 function clampDit(ms: number) {
   return Math.min(MAX_DIT, Math.max(MIN_DIT, ms));
@@ -301,6 +320,14 @@ export class MorseTimer {
         c2 = median(hi);
       }
       split = c2 - c1 > Math.log(2);
+      // dahs are about 3 dits. a gap much wider than that means the short
+      // group is blips from noise or the tail of another station, and the
+      // real dits and dahs are both in the long group. split that instead
+      if (split && c2 - c1 > Math.log(MAX_DAH_RATIO)) {
+        const hiLogs = logs.filter((l) => l >= (c1 + c2) / 2);
+        const sub = twoMeans(hiLogs);
+        if (sub && sub[1] - sub[0] > Math.log(2) && sub[1] - sub[0] < Math.log(MAX_DAH_RATIO)) [c1, c2] = sub;
+      }
     }
 
     this.split = split;
