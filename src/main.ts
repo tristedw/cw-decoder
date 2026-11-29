@@ -139,12 +139,22 @@ function onUpdate(u: Update) {
     band.main(u.text, u.conf, u.tone);
     translator.push(u.text, u.conf, u.tone);
   }
-  if (pendingEl.textContent !== u.pending) pendingEl.textContent = u.pending;
+  const pending = showPending(u.pending, u.pendingConf) ? u.pending : '';
+  if (pendingEl.textContent !== pending) pendingEl.textContent = pending;
   band.lanesUpdate(u.lanes);
   scope.push(u.env, u.thr, u.key);
   if (u.key.length) keyDown = u.key[u.key.length - 1] === 1;
   stats = u;
   drawCursor();
+}
+
+// the word still coming in. with noise hidden, a lone E or T or a run of
+// them is held back, noise flickers those in and out all the time
+function showPending(word: string, conf: number[]): boolean {
+  if (!word || !filterChk.checked) return !!word;
+  if (/^[ETI]+$/.test(word) && word.length < 4) return false;
+  const mean = conf.reduce((a, b) => a + b, 0) / Math.max(1, conf.length);
+  return mean >= LOW_CONF;
 }
 
 function render() {
@@ -294,6 +304,8 @@ async function start() {
   try {
     const e = await getEngine();
     const id = await e.useMic(deviceSel.value || undefined);
+    // some phones will not turn their voice filtering off, and it softens CW
+    if (e.processed) savedMsg.textContent = 'This browser kept its voice filtering on, so weak signals may not come through. On iPhone, set Mic Mode to Standard in Control Center.';
     await fillDevices(id);
     if (id) store(DEVICE_KEY, id);
   } catch (err) {

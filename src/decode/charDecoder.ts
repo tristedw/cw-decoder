@@ -75,7 +75,7 @@ const NOISE_LETTERS = new Set(['E', 'I', 'T', 'S', 'H', 'N', 'A', 'M']);
 // short that is not on the list is more likely noise than a real word
 const KNOWN = new Set([
   'TU', 'CQ', 'DE', 'UR', 'OM', 'ES', 'GM', 'GA', 'GE', 'FB', 'HI', 'DX', 'OK', 'NR', 'RR', 'ID', 'HW',
-  'AA', 'NA', 'SS', 'BK', 'WX', 'HR', 'GL', 'TT', 'QRZ', 'TNX', 'TKS', 'RST', 'QTH', 'AGN', 'PSE',
+  'AA', 'NA', 'SS', 'BK', 'WX', 'HR', 'GL', 'QRZ', 'TNX', 'TKS', 'RST', 'QTH', 'AGN', 'PSE',
   'QSL', 'QSO', 'QRP', 'ANT', 'PWR', 'SRI', 'CUL', 'NAME', 'TEST', 'THE', '5NN', '599', '73', '88', '72',
 ]);
 
@@ -96,6 +96,9 @@ export function keepWord(chars: string[], conf: number[]): boolean {
   if (/^[0-9]+$/.test(w)) return mean >= 0.6;
   if (n === 1) return SINGLE.has(w) && mean >= 0.6;
   if (w.includes(UNKNOWN) && n <= 4) return false;
+  // the same noise letter over and over, TTTT or EEEEE, is a carrier
+  // flapping or static, never a word
+  if (/^([ETIMS])\1+$/.test(w)) return false;
   if (isCallsign(w)) return true;
   const noisy = chars.filter((c) => NOISE_LETTERS.has(c)).length / n;
   if (n === 2) return noisy < 1 && mean >= 0.85;

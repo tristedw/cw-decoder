@@ -6,6 +6,8 @@ import type { FromWorklet, ToWorklet, Update } from '../worklet/messages';
 export class Engine {
   readonly analyser: AnalyserNode;
   onUpdate: (u: Update) => void = () => {};
+  // the browser kept some of its voice processing on, which eats steady tones
+  processed = false;
 
   private node: AudioWorkletNode;
   private source: AudioNode | null = null;
@@ -85,15 +87,38 @@ export class Engine {
   // browser voice processing treats a steady tone as noise and eats it, so
   // all of it gets turned off
   async useMic(deviceId?: string): Promise<string | undefined> {
+    const off = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    };
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId: deviceId ? { exact: deviceId } : undefined,
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
+        ...off,
         channelCount: 1,
+        // older Android Chrome only listens to its own names for these,
+        // and newer Chrome has voice isolation on top
+        advanced: [
+          { googEchoCancellation: false, googNoiseSuppression: false, googAutoGainControl: false, googHighpassFilter: false },
+          { voiceIsolation: false },
+        ] as unknown as MediaTrackConstraintSet[],
       },
     });
+    // phones sometimes hand back a track with processing still on. ask again
+    // on the track itself, which some of them do honour
+    const track = stream.getAudioTracks()[0];
+    const got = track?.getSettings() as MediaTrackSettings & { voiceIsolation?: boolean };
+    this.processed = !!(got && (got.noiseSuppression || got.echoCancellation || got.autoGainControl || got.voiceIsolation));
+    if (track && this.processed) {
+      try {
+        await track.applyConstraints(off);
+        const again = track.getSettings();
+        this.processed = !!(again.noiseSuppression || again.echoCancellation || again.autoGainControl);
+      } catch {
+        // stays processed, the caller can say so
+      }
+    }
     this.attach(this.ctx.createMediaStreamSource(stream));
     this.stream = stream;
     this.speaker.gain.value = 0;
