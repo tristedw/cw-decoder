@@ -902,9 +902,13 @@ button.link {
   .reader {
     min-height: 260px;
   }
+  /* fixed height so the page below does not jump as copy comes in, the
+     box scrolls instead and auto scroll keeps the newest line in view */
   .text,
   .plain {
-    max-height: 50vh;
+    flex: none;
+    height: 45vh;
+    height: 45dvh;
   }
   .band {
     padding: 20px 0 0;
