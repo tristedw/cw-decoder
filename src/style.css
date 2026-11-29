@@ -902,7 +902,8 @@ button.link {
   .reader {
     min-height: 260px;
   }
-  .text {
+  .text,
+  .plain {
     max-height: 50vh;
   }
   .band {
@@ -1171,4 +1172,137 @@ button.link {
 
 .grid .conf.lo {
   color: var(--faint);
+}
+
+/* live copy and plain english tabs */
+
+.reader-tabs {
+  margin-bottom: 18px;
+}
+
+.reader-panel {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.reader-panel[hidden] {
+  display: none;
+}
+
+.plain {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.plain-summary {
+  margin: 0 0 18px;
+  max-width: 62ch;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.plain-summary:empty {
+  display: none;
+}
+
+.plain-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plain-lines li {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.plain-lines li:first-child {
+  border-top: 0;
+}
+
+.plain-meta {
+  padding-top: 3px;
+  color: var(--faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+.plain-lines p {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.6;
+}
+
+.plain-lines .low {
+  color: var(--faint);
+}
+
+.term {
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dashed var(--line-strong);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: help;
+}
+
+.term.call {
+  color: var(--tone);
+  border-bottom-color: color-mix(in srgb, var(--tone) 45%, transparent);
+}
+
+.term.number {
+  color: var(--key);
+  border-bottom-color: color-mix(in srgb, var(--key) 45%, transparent);
+}
+
+.term.low {
+  color: var(--dim);
+}
+
+.term:hover,
+.term:focus-visible {
+  border-bottom-style: solid;
+  border-bottom-color: currentColor;
+  outline: none;
+}
+
+.term-tip {
+  position: fixed;
+  z-index: 30;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.term-tip strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+@media (max-width: 560px) {
+  .plain-lines li {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
 }

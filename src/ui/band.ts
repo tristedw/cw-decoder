@@ -204,6 +204,30 @@ export class Band {
     this.setTab('log');
   }
 
+  // a best guess at what is going on, in plain words, for the plain english tab
+  summary(): string {
+    const now = Date.now();
+    const t = this.tracker;
+    const run = t.run;
+    const where = (c: string) => {
+      const country = countryOf(c);
+      return country ? `${c} in ${country}` : c;
+    };
+    if (run) {
+      const done = t.qsos.filter((q) => q.done && q.run === run.call);
+      const open = t.qsos.filter((q) => !q.done && q.run === run.call).slice(-1)[0];
+      const calling = t.pileup(now).slice(0, 4).map((c) => c.call);
+      let s = `Looks like a contest. ${where(run.call)} is calling CQ and working whoever answers.`;
+      if (done.length) s += ` ${done.length} contact${done.length === 1 ? '' : 's'} heard so far, the last with ${where(done[done.length - 1].call)}.`;
+      if (open) s += ` Working ${where(open.call)} right now.`;
+      if (calling.length) s += ` Still calling: ${calling.join(', ')}.`;
+      return s;
+    }
+    const heard = [...this.heard.values()].sort((a, b) => b.last - a.last).slice(0, 4);
+    if (heard.length) return `Stations heard so far: ${heard.map((h) => where(h.call)).join(', ')}.`;
+    return '';
+  }
+
   // the known calls, so the copy on screen can point at the right one
   resolveCall(word: string): string | null {
     return this.tracker.book.fix(word, false);

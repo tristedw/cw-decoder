@@ -71,11 +71,25 @@
         <div class="reader">
           <p id="status" class="status" role="alert" hidden></p>
           <div id="toasts" class="toasts"></div>
-          <div id="text" class="text" aria-live="polite" aria-label="Decoded text"><span id="decoded"></span><span id="pending" class="pending"></span><span id="cursor" class="cursor" aria-hidden="true"></span></div>
-          <div id="empty" class="empty">
-            <h1>Press Start to listen</h1>
-            <p>Or drop a recording here to decode it.</p>
+          <div id="readerTabs" class="tabs reader-tabs" role="tablist" aria-label="Copy">
+            <button id="tab-live" type="button" role="tab" aria-selected="true" aria-controls="panel-live">Live</button>
+            <button id="tab-plain" type="button" role="tab" aria-selected="false" aria-controls="panel-plain" tabindex="-1">Plain English</button>
           </div>
+          <div id="panel-live" class="reader-panel" role="tabpanel" aria-labelledby="tab-live">
+            <div id="text" class="text" aria-live="polite" aria-label="Decoded text"><span id="decoded"></span><span id="pending" class="pending"></span><span id="cursor" class="cursor" aria-hidden="true"></span></div>
+            <div id="empty" class="empty">
+              <h1>Press Start to listen</h1>
+              <p>Or drop a recording here to decode it.</p>
+            </div>
+          </div>
+          <div id="panel-plain" class="reader-panel" role="tabpanel" aria-labelledby="tab-plain" hidden>
+            <div id="plain" class="plain">
+              <p id="plainSummary" class="plain-summary"></p>
+              <ol id="plainLines" class="plain-lines"></ol>
+              <p id="plainEmpty" class="side-empty">What gets copied shows up here in plain English, a line per transmission. Hover or tap a word to see what it means.</p>
+            </div>
+          </div>
+          <div id="termTip" class="term-tip" role="tooltip" hidden></div>
           <footer class="copy-bar">
             <p id="saved" class="saved" role="status"></p>
             <div class="actions">

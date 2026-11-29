@@ -11,6 +11,7 @@ import { Band } from './ui/band';
 import { isCallsign } from './decode/callsign';
 import { Prefs, bindSettings } from './ui/settings';
 import { Alerter } from './ui/alerts';
+import { Translator } from './ui/translate';
 import type { Update } from './worklet/messages';
 
 const F_MIN = 200;
@@ -82,6 +83,26 @@ const prefs = new Prefs();
 bindSettings(prefs);
 const alerter = new Alerter(prefs, (hz) => tuneTo(hz));
 const band = new Band(F_MIN, F_MAX, (hz) => tuneTo(hz), prefs, (hit) => alerter.fire(hit));
+const translator = new Translator(() => band.summary());
+
+// live copy or the plain english version of it
+function setReaderTab(t: 'live' | 'plain') {
+  for (const x of ['live', 'plain'] as const) {
+    const on = x === t;
+    $(`tab-${x}`).setAttribute('aria-selected', String(on));
+    $(`tab-${x}`).tabIndex = on ? 0 : -1;
+    $(`panel-${x}`).hidden = !on;
+  }
+  translator.setVisible(t === 'plain');
+}
+$('tab-live').addEventListener('click', () => setReaderTab('live'));
+$('tab-plain').addEventListener('click', () => setReaderTab('plain'));
+$('readerTabs').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const next = $('tab-live').getAttribute('aria-selected') === 'true' ? 'plain' : 'live';
+  setReaderTab(next);
+  $(`tab-${next}`).focus();
+});
 
 let engine: Engine | null = null;
 let running = false;
@@ -116,6 +137,7 @@ function onUpdate(u: Update) {
   if (u.text) {
     appendText(u.text, u.conf);
     band.main(u.text, u.conf, u.tone);
+    translator.push(u.text, u.conf, u.tone);
   }
   if (pendingEl.textContent !== u.pending) pendingEl.textContent = u.pending;
   band.lanesUpdate(u.lanes);
@@ -409,6 +431,7 @@ function loop() {
     lastReadout = now;
   }
   band.render(now);
+  translator.render();
   raf = requestAnimationFrame(loop);
 }
 

@@ -12,6 +12,7 @@ Made by Tristan Edwards, VE7TXK.
 - **Decodes the whole band at once.** Every other keyed signal gets its own lane with its tone, speed and text. Click a lane to follow that station.
 - **Follows contest pileups.** Works out who is running from CQ TEST, then logs each QSO as it happens: the caller, the exchange each way (cut numbers like TT1 included), dupes, the stations still calling, and the QSO rate. Export the log as ADIF for logging software or as CSV.
 - **Heard list.** Every callsign copied, with country, how sure it is that the call is real (it builds up with every clean copy), how many times and when. Click one to see every QSO it was part of, or look it up on QRZ. Calls that came through with the start clipped off (E7NW, XE7NW) get folded into the full call once it is copied cleanly.
+- **Plain English tab.** The same copy, a line per transmission, with the shorthand spelled out: 5NN becomes 599, TU becomes thank you, cut numbers become digits, calls get their country. Hover or tap any of it to see why it is sent that way, plus a running guess at what is going on, like who is running and who they are working.
 - **Labels the waterfall.** Calls show up on the spectrum at the tone they were copied on, like a skimmer. Click a label to follow that station.
 - **Beam headings.** Put in your grid square and each call gets a heading and distance.
 - **Watch list.** Flag calls or prefixes (VE7NW, 9Y4\*) and new countries as they come in, with an optional chirp and a notification when the tab is in the background.
