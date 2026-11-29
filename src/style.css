@@ -1306,3 +1306,8 @@ button.link {
     gap: 2px;
   }
 }
+
+.version {
+  margin-left: 8px;
+  color: var(--faint);
+}
