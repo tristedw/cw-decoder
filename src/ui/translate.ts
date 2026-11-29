@@ -2,7 +2,7 @@ import { WordSplitter } from '../decode/callsign';
 import { meaning, type Meaning } from '../decode/glossary';
 
 type Word = { raw: string; sure: boolean; m: Meaning };
-type Line = { tone: number; start: number; last: number; words: Word[] };
+type Line = { tone: number; start: number; last: number; words: Word[]; el?: HTMLLIElement; stale: boolean };
 
 // a new line starts when the tone moves this far, or after a pause this long
 const SAME_TONE_HZ = 30;
@@ -78,21 +78,37 @@ export class Translator {
     this.summaryEl.textContent = this.summary();
     this.empty.hidden = this.lines.length > 0;
     const atBottom = this.box.scrollHeight - this.box.scrollTop - this.box.clientHeight < 32;
-    this.list.replaceChildren(...this.lines.map((l) => this.lineEl(l)));
+    // only lines that changed get rebuilt, so a word being hovered or
+    // focused in an older line stays put
+    if (force) this.list.replaceChildren();
+    while (this.list.firstElementChild && !this.lines.some((l) => l.el === this.list.firstElementChild)) this.list.firstElementChild.remove();
+    for (const l of this.lines) {
+      if (l.el && !l.stale && !force) continue;
+      const li = this.lineEl(l);
+      if (l.el && l.el.parentNode === this.list) l.el.replaceWith(li);
+      else this.list.append(li);
+      l.el = li;
+      l.stale = false;
+    }
     if (atBottom) this.box.scrollTop = this.box.scrollHeight;
+    if (this.pinned && !this.pinned.isConnected) {
+      this.pinned = null;
+      this.hide();
+    }
   }
 
   private add(raw: string, sure: boolean) {
     const now = Date.now();
     let line = this.lines[this.lines.length - 1];
     if (!line || Math.abs(line.tone - this.tone) > SAME_TONE_HZ || now - line.last > PAUSE_MS) {
-      line = { tone: this.tone, start: now, last: now, words: [] };
+      line = { tone: this.tone, start: now, last: now, words: [], stale: true };
       this.lines.push(line);
       if (this.lines.length > MAX_LINES) this.lines.shift();
     }
     const prev = line.words[line.words.length - 1]?.raw ?? '';
     line.words.push({ raw, sure, m: meaning(raw, prev) });
     line.last = now;
+    line.stale = true;
     this.dirty = true;
   }
 
