@@ -31,7 +31,19 @@ export class Translator {
   private box = document.getElementById('plain') as HTMLDivElement;
   private pinned: HTMLElement | null = null;
 
-  constructor(private summary: () => string) {
+  // whether to keep the newest line in view, and whether the reader is
+  // down at the bottom to want that
+  private follow = true;
+
+  constructor(
+    private summary: () => string,
+    private autoScroll: () => boolean = () => true,
+  ) {
+    this.box.addEventListener(
+      'scroll',
+      () => (this.follow = this.box.scrollHeight - this.box.scrollTop - this.box.clientHeight < 48),
+      { passive: true },
+    );
     this.words = new WordSplitter((w, sure) => this.add(w, sure));
     this.list.addEventListener('mouseover', (e) => this.hover(e.target as HTMLElement));
     this.list.addEventListener('mouseout', () => {
@@ -62,6 +74,11 @@ export class Translator {
     this.words.push(text, conf);
   }
 
+  jumpToEnd() {
+    this.follow = true;
+    this.box.scrollTop = this.box.scrollHeight;
+  }
+
   setVisible(on: boolean) {
     this.visible = on;
     if (on) this.render(true);
@@ -89,7 +106,6 @@ export class Translator {
     this.dirty = false;
     this.summaryEl.textContent = this.summary();
     this.empty.hidden = this.lines.length > 0;
-    const atBottom = this.box.scrollHeight - this.box.scrollTop - this.box.clientHeight < 32;
     // only lines that changed get rebuilt, so a word being hovered or
     // focused in an older line stays put
     if (force) this.list.replaceChildren();
@@ -102,7 +118,7 @@ export class Translator {
       l.el = li;
       l.stale = false;
     }
-    if (atBottom) this.box.scrollTop = this.box.scrollHeight;
+    if (this.follow && this.autoScroll()) this.box.scrollTop = this.box.scrollHeight;
     if (this.pinned && !this.pinned.isConnected) {
       this.pinned = null;
       this.hide();

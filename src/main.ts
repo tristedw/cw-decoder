@@ -24,6 +24,9 @@ const UNDO_MS = 8000;
 const LOW_CONF = 0.6;
 const DEVICE_KEY = 'cw.device';
 const FILTER_KEY = 'cw.filter';
+const SCROLL_KEY = 'cw.scroll';
+// this close to the bottom counts as reading the latest
+const NEAR_BOTTOM_PX = 48;
 
 function stored(key: string): string | null {
   try {
@@ -60,6 +63,7 @@ const status = $<HTMLParagraphElement>('status');
 const decodedEl = $<HTMLSpanElement>('decoded');
 const pendingEl = $<HTMLSpanElement>('pending');
 const filterChk = $<HTMLInputElement>('filter');
+const scrollChk = $<HTMLInputElement>('autoscroll');
 const textBox = $<HTMLDivElement>('text');
 const cursor = $<HTMLSpanElement>('cursor');
 const empty = $<HTMLDivElement>('empty');
@@ -83,7 +87,7 @@ const prefs = new Prefs();
 bindSettings(prefs);
 const alerter = new Alerter(prefs, (hz) => tuneTo(hz));
 const band = new Band(F_MIN, F_MAX, (hz) => tuneTo(hz), prefs, (hit) => alerter.fire(hit));
-const translator = new Translator(() => band.summary());
+const translator = new Translator(() => band.summary(), () => scrollChk.checked);
 
 // live copy or the plain english version of it
 function setReaderTab(t: 'live' | 'plain') {
@@ -140,13 +144,33 @@ function onUpdate(u: Update) {
     translator.push(u.text, u.conf, u.tone);
   }
   const pending = showPending(u.pending, u.pendingConf) ? u.pending : '';
-  if (pendingEl.textContent !== pending) pendingEl.textContent = pending;
+  if (pendingEl.textContent !== pending) {
+    pendingEl.textContent = pending;
+    stick();
+  }
   band.lanesUpdate(u.lanes);
   scope.push(u.env, u.thr, u.key);
   if (u.key.length) keyDown = u.key[u.key.length - 1] === 1;
   stats = u;
   drawCursor();
 }
+
+// Auto scroll keeps the newest copy in view. Scrolling up to read back
+// pauses it, and getting back to the bottom picks it up again
+let followLive = true;
+const nearBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+function stick() {
+  if (scrollChk.checked && followLive) textBox.scrollTop = textBox.scrollHeight;
+}
+textBox.addEventListener('scroll', () => (followLive = nearBottom(textBox)), { passive: true });
+scrollChk.checked = stored(SCROLL_KEY) !== '0';
+scrollChk.addEventListener('change', () => {
+  store(SCROLL_KEY, scrollChk.checked ? '1' : '0');
+  if (!scrollChk.checked) return;
+  followLive = true;
+  stick();
+  translator.jumpToEnd();
+});
 
 // the word still coming in. with noise hidden, a lone E or T or a run of
 // them is held back, noise flickers those in and out all the time
@@ -182,7 +206,6 @@ function appendChar(ch: string, low: boolean) {
 
 // callsigns copied cleanly become links to their QSOs in the log
 function appendText(s: string, conf: number[]) {
-  const atBottom = textBox.scrollHeight - textBox.scrollTop - textBox.clientHeight < 32;
   const re = /[^ ]+| /g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(s))) {
@@ -207,7 +230,7 @@ function appendText(s: string, conf: number[]) {
   }
   trimText();
   render();
-  if (atBottom) textBox.scrollTop = textBox.scrollHeight;
+  stick();
 }
 
 function trimText() {
