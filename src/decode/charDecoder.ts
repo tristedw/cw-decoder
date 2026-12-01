@@ -42,7 +42,8 @@ export function decodeChar(els: Element[], gaps: number[], dit: number, dah: num
   // letter is, so a borderline mark tips toward E or N rather than a
   // prosign nobody sends.
   const timing = cert.length ? Math.min(...cert) : 0;
-  if (valid(pattern) && timing >= SURE_ENOUGH) {
+  const tooLong = els.some((e) => e.ms > LONG_MARK_DAHS * dah);
+  if (valid(pattern) && timing >= SURE_ENOUGH && !tooLong) {
     return { text: lookup(pattern), conf: amp * (0.55 + 0.45 * timing), fixed: false };
   }
 
@@ -75,6 +76,15 @@ export function decodeChar(els: Element[], gaps: number[], dit: number, dah: num
     const s = [...sym.slice(0, j), ms < mid ? '.' : '-', ...sym.slice(j + 2)];
     const g = [...gaps.slice(0, j), ...gaps.slice(j + 1)];
     consider(s, g, MERGE_COST * (gaps[j] / (MERGE_GAP_DITS * dit)));
+  }
+  // dahs run together when noise fills the gap between them, a mark two or
+  // three dahs long is most likely that many dahs
+  for (let i = 0; i < els.length; i++) {
+    const n = Math.round((els[i].ms + dit) / (dah + dit));
+    if (n < 2 || n > 4) continue;
+    const s = [...sym.slice(0, i), ...Array(n).fill('-'), ...sym.slice(i + 1)];
+    const g = [...gaps.slice(0, i), ...Array(n - 1).fill(dit), ...gaps.slice(i)];
+    consider(s, g, LONG_SPLIT_COST);
   }
   // a weak blip that was only noise, dropped
   for (let i = 0; i < els.length && els.length > 1; i++) {
@@ -122,6 +132,9 @@ const MERGE_COST = 0.6;
 const DROP_MAX_Q = 0.5;
 const DROP_COST = 0.8;
 const DROP_BASE = 0.2;
+const LONG_SPLIT_COST = 0.35;
+// a mark this many dahs long is suspect
+const LONG_MARK_DAHS = 1.6;
 
 // letters noise tends to make on its own
 const NOISE_LETTERS = new Set(['E', 'I', 'T', 'S', 'H', 'N', 'A', 'M']);
@@ -136,6 +149,16 @@ const KNOWN = new Set([
 
 // lone characters that mean something on their own
 const SINGLE = new Set(['K', 'R', '?']);
+
+// everyday short words, made of exactly the letters noise likes to make, so
+// they only count when the letters came through clean
+const COMMON_SHORT = new Set([
+  'AN', 'AS', 'AT', 'AM', 'BE', 'BY', 'DO', 'GO', 'HE', 'IF', 'IN', 'IS', 'IT', 'ME', 'MY', 'NO',
+  'OF', 'ON', 'OR', 'SO', 'TO', 'UP', 'US', 'WE', 'AND', 'ARE', 'BUT', 'CAN', 'FOR', 'HAS', 'HIS', 'ITS',
+  'NOT', 'ONE', 'OUT', 'SEE', 'SHE', 'THAT', 'THIS', 'WAS', 'WITH', 'YOU', 'ALL', 'ANY', 'HAD', 'HER', 'NEW',
+  'NOW', 'OUR', 'TWO', 'USE', 'WAY', 'WHO', 'GET', 'HIM', 'HOW', 'MAN', 'MAY', 'SAY', 'SET', 'TIME', 'ALSO',
+]);
+const COMMON_MIN_CONF = 0.75;
 
 // Decides if a finished word is worth keeping. Noise, pileups and weak
 // callers mostly come out as lone letters, short words made of the letters
@@ -152,6 +175,7 @@ export function keepWord(chars: string[], conf: number[]): boolean {
   const mean = conf.reduce((a, b) => a + b, 0) / n;
   if (mean < 0.45) return false;
   if (KNOWN.has(w) || /^<[A-Z]{2}>$/.test(w)) return true;
+  if (COMMON_SHORT.has(w) && mean >= COMMON_MIN_CONF) return true;
   // zones and serials, a lone 7 after 5NN is real
   if (/^[0-9]+$/.test(w)) return mean >= 0.6;
   if (n === 1) return SINGLE.has(w) && mean >= 0.6;

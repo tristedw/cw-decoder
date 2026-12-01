@@ -51,6 +51,12 @@ const SLOW_EDGE_MIN_MS = 80;
 const SLOW_EDGE_PENALTY = 0.25;
 const MAX_MARK_VALS = 2000;
 const GLITCH_MAX_MS = 30;
+// a mark this many filter lengths long gets its level and pitch checked,
+// and fails if the level moves by this ratio end to end or the pitch slides
+// this far between halves
+const STEADY_MIN_FILTERS = 4;
+const STEADY_LEVEL_RATIO = 2;
+const STEADY_PITCH_HZ = 12;
 // the level between marks this far over the noise means the key never
 // really went up
 const SHALLOW_SPACE_RATIO = 3;
@@ -171,6 +177,8 @@ export class CwDecoder {
   private markVoice = 0;
   // envelope over the current mark, for how sharp its edges are
   private markVals: number[] = [];
+  private markStepRe: number[] = [];
+  private markStepIm: number[] = [];
   // the lowest the envelope got in the space going on, and the last one
   private spaceMin = Infinity;
   private lastSpaceMin = 0;
@@ -352,6 +360,8 @@ export class CwDecoder {
     this.voiceDelay.fill(0);
     this.markVoice = 0;
     this.markVals.length = 0;
+        this.markStepRe.length = 0;
+        this.markStepIm.length = 0;
     this.spaceMin = Infinity;
     this.lastSpaceMin = 0;
     this.markTone = 0;
@@ -392,7 +402,7 @@ export class CwDecoder {
     const stationNow = steady ? median(this.stationHzs.map((m) => m.hz)) : 0;
     const tail = this.newStation(ms);
     const onStation = steady && Math.abs(this.lastMarkHz - stationNow) < VOICE_ON_STATION_HZ;
-    const sloppy = this.slowEdges();
+    const sloppy = this.slowEdges() || this.notSteady();
     // keyed CW drops right down to the noise between marks. a carrier or hum
     // swelling up and down never gets there, it just dips a little
     const shallow = this.noiseMean > 0 && this.lastSpaceMin > this.noiseMean * SHALLOW_SPACE_RATIO;
@@ -436,6 +446,43 @@ export class CwDecoder {
     const edgeMs = Math.min(rise, fall) * this.detector.frameMs;
     const filterMs = this.detector.length * this.detector.frameMs;
     return edgeMs > Math.max(SLOW_EDGE_MIN_MS, SLOW_EDGE_FILTERS * filterMs) / 2;
+  }
+
+  // A keyed carrier holds one level and one pitch for the length of a mark.
+  // A piano note dies away as it goes, and a voice slides in pitch, even
+  // inside a single long mark. Only marks long enough to have a middle to
+  // look at get judged.
+  private notSteady(): boolean {
+    const v = this.markVals;
+    const filter = this.detector.length;
+    if (v.length < STEADY_MIN_FILTERS * filter) return false;
+    // drop the edges, a filter length each side
+    const a = Math.floor(filter);
+    const b = v.length - Math.floor(filter);
+    const third = Math.floor((b - a) / 3);
+    if (third < 2) return false;
+    let first = 0;
+    let last = 0;
+    for (let i = a; i < a + third; i++) first += v[i];
+    for (let i = b - third; i < b; i++) last += v[i];
+    if (first > 0 && last > 0 && Math.abs(Math.log(last / first)) > Math.log(STEADY_LEVEL_RATIO)) return true;
+    // pitch over the first and second half of the middle
+    const half = Math.floor((b - a) / 2);
+    let r1 = 0;
+    let i1 = 0;
+    let r2 = 0;
+    let i2 = 0;
+    for (let i = a; i < a + half; i++) {
+      r1 += this.markStepRe[i];
+      i1 += this.markStepIm[i];
+    }
+    for (let i = a + half; i < b; i++) {
+      r2 += this.markStepRe[i];
+      i2 += this.markStepIm[i];
+    }
+    const toHz = 1 / (2 * Math.PI * (this.detector.frameMs / 1000));
+    const slide = Math.abs(Math.atan2(i2, r2) - Math.atan2(i1, r1)) * toHz;
+    return slide > STEADY_PITCH_HZ;
   }
 
   // Callers in a pileup often sit within 10 or 20 Hz of the run station and
@@ -550,7 +597,11 @@ export class CwDecoder {
       this.markTone += toneAt;
       this.markToneFrames++;
       this.markVoice += voiceAt;
-      if (this.markVals.length < MAX_MARK_VALS) this.markVals.push(plain);
+      if (this.markVals.length < MAX_MARK_VALS) {
+        this.markVals.push(plain);
+        this.markStepRe.push(stepRe);
+        this.markStepIm.push(stepIm);
+      }
     } else {
       this.spaceMin = Math.min(this.spaceMin, m);
     }
@@ -575,6 +626,8 @@ export class CwDecoder {
         this.markToneFrames = 0;
         this.markVoice = 0;
         this.markVals.length = 0;
+        this.markStepRe.length = 0;
+        this.markStepIm.length = 0;
       }
     } else {
       this.pending = 0;

@@ -34,6 +34,13 @@ const SPEED_JUMP_SEEN = 8;
 // gaps and shortens them, so the split sits a little under halfway
 const WORD_GAP_UNITS = 5;
 const SPEED_JUMP_MARKS = 6;
+// what counts as a clean station: keying that fits this well, letters this
+// sure on average lately, and the word itself at least this sure
+const CLEAN_RHYTHM = 0.85;
+const CLEAN_CONF = 0.7;
+const CLEAN_WORD_CONF = 0.65;
+const CLEAN_RATE = 0.1;
+const CLEAN_SINGLE_CONF = 0.8;
 const BLIP_COUNT_CONF = 0.6;
 const BLIP_COUNT_DITS = 0.2;
 // over about 40 wpm
@@ -109,6 +116,8 @@ export class MorseTimer {
   // the right speed when the speed jumps
   private tape: { ms: number; mark: boolean; q: number }[] = [];
   private replaying = false;
+  // running average of letter confidence for the station, how clean it is
+  private cleanConf = 0;
   private replayAt = 0;
   private replayEmitted = -1;
   private charDone = true;
@@ -146,6 +155,7 @@ export class MorseTimer {
     this.commitWord();
     this.recent = [];
     this.tape = [];
+    this.cleanConf = 0;
     if (this.last && this.last !== ' ') this.out(' ', 1);
     this.acquiring = true;
     this.clearStats();
@@ -393,6 +403,7 @@ export class MorseTimer {
 
   private commitWord() {
     if (!this.word.length) return;
+    for (const c of this.wordConf) this.cleanConf += (c - this.cleanConf) * CLEAN_RATE;
     // a word only counts when the keying around it looks like keying
     // words that are clearly meant get more slack, the keying right after
     // learning a speed is not settled yet
@@ -404,7 +415,16 @@ export class MorseTimer {
       const mean = this.wordConf.reduce((a, b) => a + b, 0) / Math.max(1, this.wordConf.length);
       rhythmOk = rhythmOk && r >= FAST_RHYTHM_MIN && mean >= FAST_CONF_MIN;
     }
-    if (!this.filter || (rhythmOk && keepWord(this.word, this.wordConf))) {
+    // a station coming through clean with steady keying is trusted with the
+    // short words noise usually makes, I, A, IS, SAME. the filter is there
+    // for the junk, not for real copy
+    const mean = this.wordConf.reduce((a, b) => a + b, 0) / Math.max(1, this.wordConf.length);
+    const w = this.word.join('');
+    // lone letters stay on the normal rules, apart from I and A sent clean
+    const shapeOk = w.length >= 2 || ((w === 'I' || w === 'A') && mean >= CLEAN_SINGLE_CONF);
+    const trusted =
+      rhythmOk && shapeOk && r >= CLEAN_RHYTHM && this.cleanConf >= CLEAN_CONF && mean >= CLEAN_WORD_CONF && !w.includes('*');
+    if (!this.filter || (rhythmOk && (trusted || keepWord(this.word, this.wordConf)))) {
       this.word.forEach((ch, i) => this.out(ch, this.wordConf[i]));
       this.out(' ', 1);
       if (!this.replaying) this.tape = [];

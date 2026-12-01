@@ -58,7 +58,18 @@ Synthetic test set, character error rate, SNR in 2.5 kHz:
 | Hand sent timing, heavy weighting | 0 to 2% |
 | Talking, knocks, hum, music, AGC noise, no CW at all | 0 characters |
 
-`npm run weak` and `npm run quiet` run the weak signal and no CW sets. Then tuned against real CQ WW CW pileups off the air.
+`npm run weak` and `npm run quiet` run the weak signal and no CW sets.
+
+`npm run web` checks against audio from outside the project: W1AW code practice MP3s with their published text from the [ARRL code practice page](https://www.arrl.org/code-practice-files), clean and with noise mixed in, plus public domain speech and music from Wikimedia Commons that should decode to nothing. Convert them to 48 kHz mono WAV in `samples/web` (`w1aw_20.wav` next to `w1aw_20.txt`, `nocw_*.wav`). Last run:
+
+| W1AW | Clean | 0 dB | -6 dB |
+| --- | --- | --- | --- |
+| 13 wpm | 0.4% | 0.4% | 11% |
+| 20 wpm | 2.4% | 1.2% | 16% |
+| 30 wpm | 0.0% | 0.1% | 25% |
+| 40 wpm | 0.1% | 1.2% | 39% |
+
+Five speech and music recordings, none of them CW: one false character in total. Then tuned against real CQ WW CW pileups off the air.
 
 ## Run it
 

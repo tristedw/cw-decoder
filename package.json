@@ -11,6 +11,7 @@
     "bench": "tsx scripts/bench.ts",
     "quiet": "tsx scripts/quiet.ts",
     "weak": "tsx scripts/weak.ts",
+    "web": "tsx scripts/web.ts",
     "decode": "tsx scripts/decode-wav.ts"
   },
   "devDependencies": {
