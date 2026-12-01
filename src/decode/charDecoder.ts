@@ -29,7 +29,9 @@ type Option = { parts: string[]; cost: number };
 // splitting at an inside gap that was close to a letter gap. That is how a V
 // with one smeared dah gets read as V instead of *.
 export function decodeChar(els: Element[], gaps: number[], dit: number, dah: number, unit: number): Guess {
-  const mid = (dit + dah) / 2;
+  // halfway between the middle by length and the middle by ratio. noise
+  // moves marks by a fixed amount, a sloppy fist by a share of their length
+  const mid = Math.sqrt(((dit + dah) / 2) * Math.sqrt(dit * dah));
   const amp = els.reduce((s, e) => s + e.q, 0) / Math.max(1, els.length);
   const sym = els.map((e) => (e.ms < mid ? '.' : '-'));
   const cert = els.map((e) => certainty(e.ms, mid));
@@ -168,6 +170,21 @@ export function likelyWord(w: string): boolean {
   return KNOWN.has(w) || isCallsign(w) || /^[0-9]{1,4}$/.test(w);
 }
 
+// Two words sent with a short gap between them run together, CQTEST or
+// TUWH7T. When the whole thing means nothing but it cuts cleanly into a
+// known word and a callsign or another known word, that is where it splits.
+// returns where to cut, or 0 to leave it alone
+export function splitPoint(w: string): number {
+  if (w.length < 4 || likelyWord(w)) return 0;
+  for (let i = 2; i <= w.length - 2; i++) {
+    const a = w.slice(0, i);
+    const b = w.slice(i);
+    if (KNOWN.has(a) && (KNOWN.has(b) || isCallsign(b))) return i;
+    if (isCallsign(a) && KNOWN.has(b)) return i;
+  }
+  return 0;
+}
+
 export function keepWord(chars: string[], conf: number[]): boolean {
   const n = chars.length;
   if (!n) return false;
@@ -183,6 +200,8 @@ export function keepWord(chars: string[], conf: number[]): boolean {
   // the same noise letter over and over, TTTT or EEEEE, is a carrier
   // flapping or static, never a word
   if (/^([ETIMS])\1+$/.test(w)) return false;
+  // single mark letters strung together, ETETT, is flicker on noise
+  if (/^[ET]+$/.test(w)) return false;
   if (isCallsign(w)) return true;
   const noisy = chars.filter((c) => NOISE_LETTERS.has(c)).length / n;
   if (n === 2) return noisy < 1 && mean >= 0.85;

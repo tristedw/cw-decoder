@@ -3,6 +3,18 @@ function coef(dtMs: number, tauMs: number) {
 }
 
 const FRESH_MS = 1000;
+const AHEAD_SHARE = 0.8;
+// where the key goes down and comes back up, as a share of the way from the
+// gap level to the mark level. a strong station gets it low so a weaker one
+// coming in right after it is not clipped, a weak one high so dips in the
+// noise do not break marks up. how strong goes by how far the mark level
+// stands over the gap level
+const ON_STRONG = 0.5;
+const OFF_STRONG = 0.35;
+const ON_WEAK = 0.65;
+const OFF_WEAK = 0.45;
+const WEAK_RATIO = 30;
+const STRONG_RATIO = 80;
 
 // Turns the envelope into key up / key down. Keeps a running average of the
 // level while the key is down (mark) and while it is up (space) and puts the
@@ -55,12 +67,15 @@ export class Slicer {
     this.key = false;
     this.ref = 0;
     this.started = false;
+    this.marked = false;
     this.sinceMark = this.freshFrames;
   }
 
   // noise is the expected envelope from noise alone, if known. it seeds the
   // space level and the key never turns on under minOn
-  update(m: number, allow = true, minOn = 0, noise = 0): boolean {
+  // ahead is the strongest level coming up in the next stretch of audio,
+  // when the caller can see it. only used before the first mark of a signal
+  update(m: number, allow = true, minOn = 0, noise = 0, ahead = 0): boolean {
     if (!this.started) {
       this.space = noise > 0 ? noise : m;
       this.mark = Math.max(m, this.space);
@@ -91,23 +106,41 @@ export class Slicer {
     if (this.mark < this.space) this.mark = this.space;
 
     const fresh = this.sinceMark >= this.freshFrames;
-    const hi = fresh ? Math.max(this.mark, this.peak * 0.8) : this.mark;
+    // before the first mark the peak tracker has only seen noise, so the
+    // line sits low and a noise spike just ahead of the signal keys it.
+    // seeing the level the signal is about to come in at fixes that
+    const hi = fresh ? Math.max(this.mark, this.peak * 0.8, this.marked ? 0 : ahead * AHEAD_SHARE) : this.mark;
     const span = hi - this.space;
     const open = allow && hi > 1e-5 && hi > this.space * this.squelch;
     if (!open) this.key = false;
     else if (this.key) {
-      if (m < this.space + span * 0.35) this.key = false;
-    } else if (m > Math.max(this.space + span * 0.5, minOn)) {
+      if (m < this.space + span * this.share(hi, OFF_STRONG, OFF_WEAK)) this.key = false;
+    } else if (m > Math.max(this.space + span * this.share(hi, ON_STRONG, ON_WEAK), minOn)) {
       this.key = true;
       // first mark of a new signal, start the mark level where the peak
       // tracker has it instead of down in the noise
       if (fresh) this.mark = hi;
+      this.marked = true;
     }
     this.hi = hi;
     return this.key;
   }
 
   private hi = 0;
+
+  private share(hi: number, strong: number, weak: number) {
+    const r = this.space > 0 ? hi / this.space : STRONG_RATIO;
+    const w = Math.min(1, Math.max(0, Math.log(STRONG_RATIO / r) / Math.log(STRONG_RATIO / WEAK_RATIO)));
+    return strong + (weak - strong) * w;
+  }
+
+  // any mark at all since the reset
+  private marked = false;
+
+  // no mark yet since the reset, the next one starts a new signal
+  get fresh() {
+    return !this.marked;
+  }
 
   get threshold() {
     return this.space + (this.hi - this.space) * 0.45;

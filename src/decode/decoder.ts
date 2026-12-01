@@ -2,11 +2,30 @@ import { ToneFinder } from '../dsp/toneFinder';
 import { ToneDetector } from '../dsp/detector';
 import { Slicer } from '../dsp/slicer';
 import { MorseTimer } from './timing';
+import { markLevel, searchSpeed } from './speedSearch';
 
 // audio kept from before the tone locks, so the start of the signal is there
 const PREROLL_S = 2.5;
 // give up on learning a speed after this long and start the recording over
 const MAX_LEARN_S = 20;
+// audio kept for checking the speed against, and how a speed found in it
+// has to look before it replaces the one in use
+const LONG_S = 8;
+const SEARCH_EVERY_S = 1;
+const SEARCH_RHYTHM = 0.5;
+const SEARCH_MIN_SCORE = 0.6;
+const SEARCH_MIN_MARKS = 10;
+const SEARCH_CHANGE = Math.log(1.3);
+// checks run right after learning a speed, whatever the rhythm
+const SEARCHES_AFTER_LEARN = 5;
+// a learned speed has to be backed up by a search before anything prints,
+// for this long into a new signal
+const CONFIRM_WITHIN_S = 4;
+// marks too far down in the noise for their pitch to say a new station
+// started
+const STATION_MIN_SNR_DB = 12;
+// share of the recorded marks' level a rerun starts the slicer at
+const RERUN_LEVEL_SHARE = 0.6;
 // squelch looks at envelope energy over a window centered on the frame being
 // decided, so the key path runs this many frames behind the audio
 const DELAY_FRAMES = 75;
@@ -152,6 +171,15 @@ export class CwDecoder {
   private slicer: Slicer;
   private timer: MorseTimer;
   private history: History;
+  private longHistory: History;
+  private sinceSearch = 0;
+  // mark level of audio being gone back over, 0 when live
+  private rerunLevel = 0;
+  // checks still owed right after learning, and how much has been printed
+  // and how much audio has gone by since
+  private searchesLeft = 0;
+  private printed = 0;
+  private sinceLearn = 0;
   private recording: Float32Array[] = [];
   private recorded = 0;
   private rerunDue = false;
@@ -219,11 +247,15 @@ export class CwDecoder {
     this.finder = new ToneFinder(sampleRate);
     this.detector = new ToneDetector(sampleRate);
     this.slicer = new Slicer(this.detector.frameMs);
-    this.timer = new MorseTimer((s, conf) => this.ev.onText(s, conf));
+    this.timer = new MorseTimer((s, conf) => {
+      if (s !== ' ') this.printed++;
+      this.ev.onText(s, conf);
+    });
     this.timer.onLearned = () => (this.rerunDue = true);
     this.timer.onRelearn = () => this.startRecording();
     this.timer.onPending = (w, c) => this.ev.onPending?.(w, c);
     this.history = new History(Math.round(sampleRate * PREROLL_S));
+    this.longHistory = new History(Math.round(sampleRate * LONG_S));
   }
 
   process(x: Float32Array) {
@@ -239,6 +271,7 @@ export class CwDecoder {
       this.detector.setAvoid(close ? before : null);
     }
     this.history.write(x);
+    this.longHistory.write(x);
     if (this.timer.acquiring) this.record(x);
 
     const tone = this.finder.tone;
@@ -271,15 +304,77 @@ export class CwDecoder {
     if (this.rerunDue) {
       this.rerunDue = false;
       const audio = join(this.recording);
+      // down in the noise the marks the speed was learned from can be
+      // blips. when a search over the audio can not back the speed up,
+      // keep listening a while longer before printing anything
+      if (!this.timer.burstDone && this.recorded < this.sampleRate * CONFIRM_WITHIN_S && !this.confirmed(audio)) {
+        this.timer.unlearn();
+        this.recording = [audio];
+        this.setFilter();
+        return;
+      }
       this.recording = [];
       this.recorded = 0;
+      this.checkSpeed(audio);
+      this.sinceSearch = 0;
+      this.searchesLeft = SEARCHES_AFTER_LEARN;
+      this.printed = 0;
+      this.sinceLearn = audio.length;
       // station level starts over too. the learning pass can include the
       // tail of a different station that was just on, and carrying that over
       // would mark the real start of this one as weak
       this.resetKeyPath();
       this.setFilter();
-      this.detector.process(audio, this.onMag);
+      this.rerunWith(audio);
     }
+
+    // copy going wrong, the speed may be off. check it against the last
+    // few seconds
+    this.sinceSearch += x.length;
+    this.sinceLearn += x.length;
+    const due = this.searchesLeft > 0 || this.timer.rhythm < SEARCH_RHYTHM;
+    if (!this.timer.acquiring && this.sinceSearch > this.sampleRate * SEARCH_EVERY_S && due) {
+      this.sinceSearch = 0;
+      if (this.searchesLeft > 0) this.searchesLeft--;
+      const audio = this.longHistory.tail(this.sinceLearn);
+      if (this.checkSpeed(audio)) {
+        this.searchesLeft = 0;
+        // nothing came out at the wrong speed, so nothing will come out
+        // twice. go over what was heard since learning at the right one
+        if (this.printed === 0) {
+          this.resetKeyPath();
+          this.setFilter();
+          this.rerunWith(audio);
+        } else this.setFilter();
+      }
+    }
+  }
+
+  // Goes back over recorded audio. The whole of it is known up front, so the
+  // slicer gets the level the station's marks come in at before it starts,
+  // and noise ahead of the first mark does not key it
+  private rerunWith(audio: Float32Array) {
+    this.rerunLevel = markLevel(audio, this.sampleRate, this.currentTone, this.detector.length) * RERUN_LEVEL_SHARE;
+    this.detector.process(audio, this.onMag);
+    this.rerunLevel = 0;
+  }
+
+  // a search over the audio finds a speed that agrees with the one learned
+  private confirmed(audio: Float32Array): boolean {
+    const fit = searchSpeed(audio, this.sampleRate, this.currentTone);
+    if (!fit || fit.score < SEARCH_MIN_SCORE || fit.marks < SEARCH_MIN_MARKS) return false;
+    return Math.abs(Math.log(fit.unit / this.timer.unit)) < SEARCH_CHANGE;
+  }
+
+  // Looks for the speed the audio fits best and switches to it when that is
+  // clearly not the one in use. Learning live goes wrong down in the noise,
+  // blips make it think the code is far faster than it is
+  private checkSpeed(audio: Float32Array): boolean {
+    const fit = searchSpeed(audio, this.sampleRate, this.currentTone);
+    if (!fit || fit.score < SEARCH_MIN_SCORE || fit.marks < SEARCH_MIN_MARKS) return false;
+    if (Math.abs(Math.log(fit.unit / this.timer.unit)) < SEARCH_CHANGE) return false;
+    this.timer.forceSpeed(fit.dit, fit.dah, fit.gap);
+    return true;
   }
 
   // off shows every word, even ones that look like noise
@@ -400,7 +495,7 @@ export class CwDecoder {
     const voiced = this.markFrames > 0 && this.markVoice / this.markFrames > VOICE_MARK_FRACTION;
     const steady = this.stationHzs.length >= 3;
     const stationNow = steady ? median(this.stationHzs.map((m) => m.hz)) : 0;
-    const tail = this.newStation(ms);
+    const tail = this.newStation(ms, snr);
     const onStation = steady && Math.abs(this.lastMarkHz - stationNow) < VOICE_ON_STATION_HZ;
     const sloppy = this.slowEdges() || this.notSteady();
     // keyed CW drops right down to the noise between marks. a carrier or hum
@@ -491,7 +586,7 @@ export class CwDecoder {
   // two run together into one word, WH7TJA1ZZ. Each mark's exact frequency
   // comes from how fast its phase turns, and a mark well off from the
   // station's recent ones after a gap means somebody else started sending.
-  private newStation(ms: number): number | null {
+  private newStation(ms: number, snr = 30): number | null {
     const re = this.markRe;
     const im = this.markIm;
     this.markRe = 0;
@@ -500,7 +595,9 @@ export class CwDecoder {
     this.lastMarkHz = NaN;
     if (this.heldSpace >= STATION_GAP_UNITS * this.timer.unit) this.boundary = index;
     // too short to measure well
-    if (ms < STATION_MIN_MARK_MS || (re === 0 && im === 0)) return null;
+    // too short to measure well, or too far down in the noise for its pitch
+    // to mean much
+    if (ms < STATION_MIN_MARK_MS || (re === 0 && im === 0) || snr < STATION_MIN_SNR_DB) return null;
     const base = this.markToneFrames ? this.markTone / this.markToneFrames : this.currentTone;
     this.markTone = 0;
     this.markToneFrames = 0;
@@ -522,6 +619,13 @@ export class CwDecoder {
       this.fineHz = Math.abs(fine) < FINE_MAX_HZ ? fine : 0;
     }
     return changed ? tail : null;
+  }
+
+  // strongest envelope in the delay line, the next DELAY_FRAMES of audio
+  private lookahead() {
+    let top = 0;
+    for (let i = 0; i < DELAY_FRAMES; i++) top = Math.max(top, this.delay[i]);
+    return top;
   }
 
   private onMag = (input: number, lo: number, hi: number, nearIn: number, avoidIn: number, stepReIn = 0, stepImIn = 0, rawIn = input) => {
@@ -547,7 +651,9 @@ export class CwDecoder {
     const plain = this.rawDelay[this.delayPos];
     this.rawDelay[this.delayPos] = rawIn;
     const voiceAt = this.voiceDelay[this.delayPos];
-    this.voiceDelay[this.delayPos] = this.finder.voice ? 1 : 0;
+    // going back over recorded audio the voice check has moved on, its
+    // reading now says nothing about back then
+    this.voiceDelay[this.delayPos] = this.finder.voice && this.live ? 1 : 0;
     this.stepReDelay[this.delayPos] = stepReIn;
     this.stepImDelay[this.delayPos] = stepImIn;
     this.toneDelay[this.delayPos] = this.currentTone;
@@ -580,7 +686,10 @@ export class CwDecoder {
       ? avoid * Math.min(AVOID_RATIO, Math.max(AVOID_MIN_RATIO, this.detector.avoidLeak * AVOID_LEAK_MARGIN))
       : avoid * AVOID_RATIO;
     const minOn = Math.max(noiseMean * NOISE_FLOOR, side * SIDE_RATIO, near * NEAR_RATIO, avoidMin);
-    const raw = this.slicer.update(m, this.open, minOn, noiseMean);
+    // the delay line holds what is coming next. on a fresh signal the slicer
+    // uses its level to set where the key goes down
+    const ahead = this.slicer.fresh ? Math.max(this.lookahead(), this.rerunLevel) : 0;
+    const raw = this.slicer.update(m, this.open, minOn, noiseMean, ahead);
 
     // a state change has to hold for a bit before it counts, then the edge
     // gets backdated to where it really happened. anything well under a dit

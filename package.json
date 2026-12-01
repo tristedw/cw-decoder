@@ -1,7 +1,7 @@
 {
   "name": "cw-decoder",
   "private": true,
-  "version": "1.3.0",
+  "version": "1.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,7 @@
     "bench": "tsx scripts/bench.ts",
     "quiet": "tsx scripts/quiet.ts",
     "weak": "tsx scripts/weak.ts",
+    "weak:wide": "tsx scripts/weakwide.ts",
     "web": "tsx scripts/web.ts",
     "decode": "tsx scripts/decode-wav.ts"
   },

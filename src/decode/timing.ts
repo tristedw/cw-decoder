@@ -1,7 +1,9 @@
-import { decodeChar, keepWord, likelyWord, type Element } from './charDecoder';
+import { decodeChar, keepWord, likelyWord, splitPoint, type Element } from './charDecoder';
 
 const WINDOW = 24;
 const LEARN_MARKS = 8;
+// marks to wait after a speed did not hold up before trying again
+const RETRY_MARKS = 4;
 const RELEARN_MS = 3000;
 const DEFAULT_DIT = 60; // 20 wpm
 const CARRIER_MS = 1500;
@@ -100,6 +102,11 @@ export class MorseTimer {
   onRelearn?: () => void;
   onPending?: (word: string, conf: number[]) => void;
 
+  // the speed came from a burst that has already ended, not from a station
+  // still sending
+  burstDone = false;
+  private learnedFrom = { marks: [] as number[], spaces: [] as number[], split: false };
+  private waitMarks = 0;
   private gapKnown = false;
   private marks: number[] = [];
   private spaces: number[] = [];
@@ -159,9 +166,34 @@ export class MorseTimer {
     if (this.last && this.last !== ' ') this.out(' ', 1);
     this.acquiring = true;
     this.clearStats();
+    this.waitMarks = 0;
     this.gapKnown = false;
     this.clearChar();
     this.wordDone = true;
+  }
+
+  // the speed just learned did not hold up, keep learning
+  unlearn() {
+    this.acquiring = true;
+    // carry on from the marks it had, a few more before trying again
+    this.marks = this.learnedFrom.marks;
+    this.spaces = this.learnedFrom.spaces;
+    this.split = this.learnedFrom.split;
+    this.waitMarks = RETRY_MARKS;
+    this.recent = [];
+    this.tape = [];
+  }
+
+  // speed worked out from a longer stretch of audio than the marks here
+  // cover. the stats start over from it, the next few marks fine tune it
+  forceSpeed(dit: number, dah: number, gap: number) {
+    this.dit = clampDit(dit);
+    this.dah = Math.max(this.dit * 2, dah);
+    this.gap = gap;
+    this.gapKnown = true;
+    this.marks = [];
+    this.spaces = [];
+    this.recent = [];
   }
 
   // quality is how strong the mark was next to the station level, 0 to 1
@@ -172,7 +204,14 @@ export class MorseTimer {
     // the speed is known
     if (this.acquiring && quality >= DROP_CONF) this.keep(ms, false);
     if (this.acquiring) {
-      if (this.marks.length >= LEARN_MARKS || (this.split && this.marks.length >= 4)) this.learned();
+      if (this.waitMarks > 0) {
+        if (quality >= DROP_CONF) this.waitMarks--;
+        return;
+      }
+      if (this.marks.length >= LEARN_MARKS || (this.split && this.marks.length >= 4)) {
+        this.burstDone = false;
+        this.learned();
+      }
       return;
     }
     this.record(ms, true, quality);
@@ -325,7 +364,10 @@ export class MorseTimer {
       // short burst then quiet. a real short transmission still has a few
       // elements, one or two lone blips is noise and gets dropped
       if (ms > Math.max(800, 8 * this.unit)) {
-        if (this.marks.length >= MIN_BURST) this.learned();
+        if (this.marks.length >= MIN_BURST) {
+          this.burstDone = true;
+          this.learned();
+        }
         else if (this.marks.length) this.clearStats();
       }
       return;
@@ -342,6 +384,8 @@ export class MorseTimer {
 
   private learned() {
     this.acquiring = false;
+    this.learnedFrom = { marks: this.marks, spaces: this.spaces, split: this.split };
+    this.waitMarks = 0;
     // the decoder runs the audio through again, so start the stats and any
     // half built character over
     this.clearStats();
@@ -403,6 +447,16 @@ export class MorseTimer {
 
   private commitWord() {
     if (!this.word.length) return;
+    const cut = splitPoint(this.word.join(''));
+    if (cut) {
+      const rest = this.word.slice(cut);
+      const restConf = this.wordConf.slice(cut);
+      this.word = this.word.slice(0, cut);
+      this.wordConf = this.wordConf.slice(0, cut);
+      this.commitWord();
+      this.word = rest;
+      this.wordConf = restConf;
+    }
     for (const c of this.wordConf) this.cleanConf += (c - this.cleanConf) * CLEAN_RATE;
     // a word only counts when the keying around it looks like keying
     // words that are clearly meant get more slack, the keying right after
@@ -447,7 +501,9 @@ export class MorseTimer {
   }
 
   private learnMark(ms: number) {
-    if (this.isCarrier(ms) || this.isBlip(ms)) return;
+    // shorter than any dit there is, a blip of noise through the short
+    // filter used for learning
+    if (this.isCarrier(ms) || this.isBlip(ms) || ms < MIN_DIT * 0.75) return;
     this.marks.push(ms);
     if (this.marks.length > WINDOW) this.marks.shift();
     this.estimate();
@@ -511,6 +567,10 @@ export class MorseTimer {
         const hiLogs = logs.filter((l) => l >= (c1 + c2) / 2);
         const sub = twoMeans(hiLogs);
         if (sub && sub[1] - sub[0] > Math.log(2) && sub[1] - sub[0] < Math.log(MAX_DAH_RATIO)) [c1, c2] = sub;
+        // still too far apart to be one station's dits and dahs, most likely
+        // a couple of noise blips next to real marks. not a split to learn
+        // a speed from yet, wait for more marks
+        else if (this.acquiring) split = false;
       }
     }
 
