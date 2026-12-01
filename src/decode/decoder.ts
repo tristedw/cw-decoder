@@ -50,6 +50,7 @@ const SLOW_EDGE_FILTERS = 4;
 const SLOW_EDGE_MIN_MS = 80;
 const SLOW_EDGE_PENALTY = 0.25;
 const MAX_MARK_VALS = 2000;
+const GLITCH_MAX_MS = 30;
 // the level between marks this far over the noise means the key never
 // really went up
 const SHALLOW_SPACE_RATIO = 3;
@@ -163,6 +164,7 @@ export class CwDecoder {
   // the tone the detector was on for each frame, it drifts to follow the
   // station so mark frequencies are kept as absolute Hz
   private toneDelay = new Float32Array(DELAY_FRAMES);
+  private rawDelay = new Float32Array(DELAY_FRAMES);
   // whether a voice was in the room for each frame, and how many frames of
   // the current mark had one
   private voiceDelay = new Uint8Array(DELAY_FRAMES);
@@ -346,6 +348,7 @@ export class CwDecoder {
     this.stepReDelay.fill(0);
     this.stepImDelay.fill(0);
     this.toneDelay.fill(0);
+    this.rawDelay.fill(0);
     this.voiceDelay.fill(0);
     this.markVoice = 0;
     this.markVals.length = 0;
@@ -428,9 +431,11 @@ export class CwDecoder {
     while (rise < v.length && v[rise] < near) rise++;
     let fall = 0;
     while (fall < v.length && v[v.length - 1 - fall] < near) fall++;
-    const edgeMs = (rise + fall) * this.detector.frameMs;
+    // both edges have to be slow. a fade going on during a long dah slopes
+    // one side, a swell or a voice is slow on both
+    const edgeMs = Math.min(rise, fall) * this.detector.frameMs;
     const filterMs = this.detector.length * this.detector.frameMs;
-    return edgeMs > Math.max(SLOW_EDGE_MIN_MS, SLOW_EDGE_FILTERS * filterMs);
+    return edgeMs > Math.max(SLOW_EDGE_MIN_MS, SLOW_EDGE_FILTERS * filterMs) / 2;
   }
 
   // Callers in a pileup often sit within 10 or 20 Hz of the run station and
@@ -472,7 +477,7 @@ export class CwDecoder {
     return changed ? tail : null;
   }
 
-  private onMag = (input: number, lo: number, hi: number, nearIn: number, avoidIn: number, stepReIn = 0, stepImIn = 0) => {
+  private onMag = (input: number, lo: number, hi: number, nearIn: number, avoidIn: number, stepReIn = 0, stepImIn = 0, rawIn = input) => {
     // speed just got learned, or a new station came on. the rest of this
     // block gets handled in the rerun
     if (this.rerunDue || this.changeBack > 0) return;
@@ -491,6 +496,9 @@ export class CwDecoder {
     const stepRe = this.stepReDelay[this.delayPos];
     const stepIm = this.stepImDelay[this.delayPos];
     const toneAt = this.toneDelay[this.delayPos];
+    // plain magnitude, before the phase lock, for judging edges
+    const plain = this.rawDelay[this.delayPos];
+    this.rawDelay[this.delayPos] = rawIn;
     const voiceAt = this.voiceDelay[this.delayPos];
     this.voiceDelay[this.delayPos] = this.finder.voice ? 1 : 0;
     this.stepReDelay[this.delayPos] = stepReIn;
@@ -508,7 +516,7 @@ export class CwDecoder {
 
     // expected envelope power from noise alone, for this filter length
     const samples = this.detector.length * this.detector.hop;
-    const noisePow = (4 * this.finder.noiseVar) / samples;
+    const noisePow = ((4 * this.finder.noiseVar) / samples) * this.detector.noisePowFactor;
     this.ratio = noisePow > 0 ? this.energySum / WINDOW_FRAMES / noisePow : 0;
     if (this.ratio > OPEN_RATIO) {
       const holdMs = Math.max(400, 8 * this.timer.unit);
@@ -516,7 +524,7 @@ export class CwDecoder {
     }
     this.open = this.frame < this.openUntil;
 
-    const noiseMean = Math.sqrt((Math.PI * this.finder.noiseVar) / samples);
+    const noiseMean = Math.sqrt((Math.PI * this.finder.noiseVar) / samples) * this.detector.noiseFactor;
     this.noiseMean = noiseMean;
     // while learning, the avoided station only blocks what could be its own
     // leak through the short wide filter. a fixed ratio there wiped out the
@@ -530,7 +538,8 @@ export class CwDecoder {
     // a state change has to hold for a bit before it counts, then the edge
     // gets backdated to where it really happened. anything well under a dit
     // is a noise blip or a dropout, not a real element
-    const glitch = this.timer.acquiring ? 10 : Math.max(10, this.timer.dit * 0.3);
+    // capped, so a speed learned far too slow cannot hide the real dits
+    const glitch = this.timer.acquiring ? 10 : Math.min(GLITCH_MAX_MS, Math.max(10, this.timer.dit * 0.3));
     const minRun = Math.min(20, Math.max(2, Math.round(glitch / frameMs)));
     this.runFrames++;
     if (this.key) {
@@ -541,7 +550,7 @@ export class CwDecoder {
       this.markTone += toneAt;
       this.markToneFrames++;
       this.markVoice += voiceAt;
-      if (this.markVals.length < MAX_MARK_VALS) this.markVals.push(m);
+      if (this.markVals.length < MAX_MARK_VALS) this.markVals.push(plain);
     } else {
       this.spaceMin = Math.min(this.spaceMin, m);
     }

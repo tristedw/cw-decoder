@@ -1,6 +1,9 @@
 import { FFT } from './fft';
 
-const LOCK_SNR_DB = 12;
+const LOCK_SNR_DB = 10;
+// leaving a station takes more than finding one, so a fade on the station
+// being copied does not hand it to a noise bump
+const SWITCH_SNR_DB = 12;
 const SWITCH_RATIO = 4; // a new peak has to be 6 dB over the current one
 const SWITCH_FRAMES = 4;
 // bands only a voice reaches, and how far over normal counts as one
@@ -246,7 +249,7 @@ export class ToneFinder {
       return false;
     }
 
-    if (peakDb > LOCK_SNR_DB && avg[best] > curPow * SWITCH_RATIO && !this.voice) {
+    if (peakDb > SWITCH_SNR_DB && avg[best] > curPow * SWITCH_RATIO && !this.voice) {
       if (Math.abs(best - this.switchBin) <= 1) this.switchCount++;
       else {
         this.switchBin = best;

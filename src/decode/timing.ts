@@ -31,6 +31,8 @@ const SPEED_JUMP_RHYTHM = 0.35;
 const TAPE_MAX = 200;
 const SPEED_JUMP_SEEN = 8;
 const SPEED_JUMP_MARKS = 6;
+const BLIP_COUNT_CONF = 0.6;
+const BLIP_COUNT_DITS = 0.2;
 // over about 40 wpm
 const FAST_DIT_MS = 30;
 const FAST_RHYTHM_MIN = 0.7;
@@ -104,6 +106,8 @@ export class MorseTimer {
   // the right speed when the speed jumps
   private tape: { ms: number; mark: boolean; q: number }[] = [];
   private replaying = false;
+  private replayAt = 0;
+  private replayEmitted = -1;
   private charDone = true;
   private wordDone = true;
   private last = '';
@@ -159,7 +163,11 @@ export class MorseTimer {
       return;
     }
     this.record(ms, true, quality);
-    if (quality >= DROP_CONF && !this.isBlip(ms)) {
+    // a clean mark well short of a dit is a blip at this speed, but a run
+    // of them means the speed learned is too slow, so they count against
+    // the rhythm and feed the speed jump
+    const blip = this.isBlip(ms);
+    if (quality >= DROP_CONF && (!blip || (quality >= BLIP_COUNT_CONF && ms >= BLIP_COUNT_DITS * this.dit))) {
       this.keep(ms, false);
       if (this.checkSpeedJump()) {
         this.replay();
@@ -215,7 +223,10 @@ export class MorseTimer {
     this.wordDone = true;
     this.recent = [];
     this.replaying = true;
-    for (const e of tape) {
+    this.replayEmitted = -1;
+    for (let i = 0; i < tape.length; i++) {
+      const e = tape[i];
+      this.replayAt = i;
       if (e.mark) {
         this.keep(e.ms, false);
         this.applyMark(e.ms, e.q);
@@ -228,7 +239,9 @@ export class MorseTimer {
       }
     }
     this.replaying = false;
-    this.tape = tape.slice(-TAPE_MAX);
+    // only what has not gone out yet stays on the tape, or the next jump
+    // would print it all over again
+    this.tape = tape.slice(this.replayEmitted + 1).slice(-TAPE_MAX);
   }
 
   private keep(ms: number, gap: boolean) {
@@ -392,6 +405,7 @@ export class MorseTimer {
       this.word.forEach((ch, i) => this.out(ch, this.wordConf[i]));
       this.out(' ', 1);
       if (!this.replaying) this.tape = [];
+      else this.replayEmitted = this.replayAt;
     }
     this.word = [];
     this.wordConf = [];

@@ -38,6 +38,22 @@ class Channel {
 // Our own signal falls in their null, so they only light up for a different
 // station close by. When one of them is louder than the tone, what the tone
 // channel hears is that station leaking in.
+// phase lock loop gains per 2 ms frame, about a 5 Hz loop
+const PLL_K1 = 0.06;
+const PLL_K2 = 0.0012;
+const PLL_MAX_HZ = 20;
+// strongest recent frame fades over about 2 s, frames past this share of
+// it count as marks for the loop
+const PLL_REF_DECAY = 0.999;
+const PLL_STRONG = 0.3;
+// how fast the lock figure moves and where it starts to count
+const PLL_LOCK_RATE = 0.02;
+const PLL_LOCK_LOW = 0.7;
+const PLL_SLIP_RAD = 1;
+const PLL_SLIP_DECAY = 0.8;
+// mean of 2 max(0, N) over mean of a Rayleigh, same noise per component
+const COHERENT_NOISE = 2 / Math.sqrt(2 * Math.PI) / Math.sqrt(Math.PI / 2);
+
 export class ToneDetector {
   readonly hop: number;
   readonly frameMs: number;
@@ -53,6 +69,25 @@ export class ToneDetector {
   // tone channel output one frame back, for the phase step
   private prevI = 0;
   private prevQ = 0;
+  // phase lock on the station's carrier, see coherentMag
+  coherent = true;
+  private th = 0;
+  private om = 0;
+  private pRef = 0;
+  private lock = 0;
+  private lockShare = 0;
+
+  // noise comes out of the locked output lower than out of a magnitude,
+  // 0.8 against 1.25 per component, so a noise figure made for magnitudes
+  // gets scaled by this
+  get noiseFactor() {
+    return 1 - this.lockShare * (1 - COHERENT_NOISE);
+  }
+
+  // same for noise power, a quarter of a magnitude's once locked
+  get noisePowFactor() {
+    return 1 - this.lockShare * 0.75;
+  }
 
   constructor(
     private sampleRate: number,
@@ -70,6 +105,9 @@ export class ToneDetector {
   }
 
   setFreq(hz: number) {
+    // moving the tone moves where the station sits in baseband, keep the
+    // phase lock's idea of its frequency with it
+    this.om += (2 * Math.PI * (this.hz - hz) * this.hop) / this.sampleRate;
     this.hz = hz;
     const k = (2 * Math.PI) / this.sampleRate;
     const near = this.nearHz;
@@ -119,6 +157,47 @@ export class ToneDetector {
     this.count = 0;
     this.prevI = 0;
     this.prevQ = 0;
+    this.th = 0;
+    this.om = 0;
+    this.pRef = 0;
+    this.lock = 0;
+    this.lockShare = 0;
+  }
+
+  // A transmitter's carrier keeps its phase from one mark to the next, so
+  // once that phase is known only the part of the output lined up with it is
+  // signal. Taking just that part instead of the full magnitude halves the
+  // noise and gets rid of the bias a magnitude has down near the noise,
+  // worth a few dB on weak signals. A second order loop follows the phase
+  // and any slow drift, only learning from frames strong enough to be
+  // marks, and coasting through the gaps. Until it has locked the plain
+  // magnitude is used, blended over as the lock firms up, so the first
+  // marks of a new station are not lost waiting for it.
+  private coherentMag(zi: number, zq: number, magnitude: number) {
+    this.th += this.om;
+    if (this.th > Math.PI) this.th -= 2 * Math.PI;
+    else if (this.th < -Math.PI) this.th += 2 * Math.PI;
+    const c = Math.cos(this.th);
+    const s = Math.sin(this.th);
+    const ri = zi * c + zq * s;
+    const rq = zq * c - zi * s;
+    const p = zi * zi + zq * zq;
+    this.pRef = Math.max(p, this.pRef * PLL_REF_DECAY);
+    const w = this.pRef > 0 ? Math.min(1, p / (PLL_STRONG * this.pRef)) ** 2 : 0;
+    if (w > 0.01) {
+      const err = Math.atan2(rq, ri);
+      this.th += PLL_K1 * w * err;
+      this.om += PLL_K2 * w * err;
+      const lim = (2 * Math.PI * PLL_MAX_HZ * this.hop) / this.sampleRate;
+      this.om = Math.max(-lim, Math.min(lim, this.om));
+      this.lock += (Math.cos(err) - this.lock) * PLL_LOCK_RATE * w;
+      // a strong frame way off the locked phase is a new station or a jump
+      // in phase, let go quickly rather than suppress its marks
+      if (w > 0.3 && Math.abs(err) > PLL_SLIP_RAD) this.lock *= PLL_SLIP_DECAY;
+    }
+    const q = Math.max(0, (this.lock - PLL_LOCK_LOW) / (1 - PLL_LOCK_LOW));
+    this.lockShare = q;
+    return q * 2 * Math.max(0, ri) + (1 - q) * magnitude;
   }
 
   private resum() {
@@ -143,7 +222,7 @@ export class ToneDetector {
   // the tone the station really is, to a few Hz over one mark
   process(
     x: Float32Array,
-    out: (mag: number, lo: number, hi: number, near: number, avoid: number, stepRe: number, stepIm: number) => void,
+    out: (mag: number, lo: number, hi: number, near: number, avoid: number, stepRe: number, stepIm: number, raw: number) => void,
   ) {
     const [a, b, c, d, e, f] = this.ch;
     for (let i = 0; i < x.length; i++) {
@@ -185,7 +264,9 @@ export class ToneDetector {
       const stepIm = zq * this.prevI - zi * this.prevQ;
       this.prevI = zi;
       this.prevQ = zq;
-      out(mag(a, n), mag(b, n), mag(c, n), Math.max(mag(d, n), mag(e, n)), this.avoidHz === null ? 0 : mag(f, n), stepRe, stepIm);
+      const m = mag(a, n);
+      const tone = this.coherent ? this.coherentMag(zi, zq, m) : m;
+      out(tone, mag(b, n), mag(c, n), Math.max(mag(d, n), mag(e, n)), this.avoidHz === null ? 0 : mag(f, n), stepRe, stepIm, m);
     }
   }
 }
