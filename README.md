@@ -16,6 +16,8 @@ Made by Tristan Edwards, VE7TXK.
 - **Labels the waterfall.** Calls show up on the spectrum at the tone they were copied on, like a skimmer. Click a label to follow that station.
 - **Beam headings.** Put in your grid square and each call gets a heading and distance.
 - **Watch list.** Flag calls or prefixes (VE7NW, 9Y4\*) and new countries as they come in, with an optional chirp and a notification when the tab is in the background.
+- **Stays quiet when there is no CW.** Talking in the room, knocks, typing, fans and hum, music and receiver noise pumping with the AGC all decode to nothing. A mark has to switch on and off like a key (sharp edges, dropping down to the noise in between), and a word only goes out when the marks and gaps around it fit dit, dah and one unit timing. `npm run quiet` checks this against a set of non-CW audio and expects zero characters.
+- **Follows speed changes on the spot.** When the keying stops fitting the speed in use but still splits cleanly into dits and dahs, it jumps to the new speed and decodes the words it was unsure of over again.
 - **Knows what it is unsure of.** Each character gets a confidence from its signal strength and how cleanly its marks were timed. Unsure ones show dimmed, and words that look like noise (lone E and T, E/I mush, pileup junk) are cleared before they reach the screen. Hide noise off shows everything.
 - **Decodes recordings.** Drop a WAV, MP3 or M4A on the page.
 - **Records samples.** Record, or save the last 60 seconds after the fact, straight to a WAV.

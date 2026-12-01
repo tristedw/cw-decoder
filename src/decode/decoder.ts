@@ -44,6 +44,16 @@ const STATION_MIN_MARK_MS = 25;
 // fine tuning off the FFT tone, only when it is worth it and never further
 // than the FFT could be wrong by
 const VOICE_MARK_FRACTION = 0.3;
+// rise plus fall longer than this many filter lengths, and this many ms,
+// is a swell and not a keyed mark
+const SLOW_EDGE_FILTERS = 4;
+const SLOW_EDGE_MIN_MS = 80;
+const SLOW_EDGE_PENALTY = 0.25;
+const MAX_MARK_VALS = 2000;
+// the level between marks this far over the noise means the key never
+// really went up
+const SHALLOW_SPACE_RATIO = 3;
+const SHALLOW_PENALTY = 0.3;
 const VOICE_ON_STATION_HZ = 4;
 const FINE_MIN_HZ = 3;
 const FINE_MAX_HZ = 25;
@@ -157,6 +167,11 @@ export class CwDecoder {
   // the current mark had one
   private voiceDelay = new Uint8Array(DELAY_FRAMES);
   private markVoice = 0;
+  // envelope over the current mark, for how sharp its edges are
+  private markVals: number[] = [];
+  // the lowest the envelope got in the space going on, and the last one
+  private spaceMin = Infinity;
+  private lastSpaceMin = 0;
   private lastMarkHz = NaN;
   private markTone = 0;
   private markToneFrames = 0;
@@ -333,6 +348,9 @@ export class CwDecoder {
     this.toneDelay.fill(0);
     this.voiceDelay.fill(0);
     this.markVoice = 0;
+    this.markVals.length = 0;
+    this.spaceMin = Infinity;
+    this.lastSpaceMin = 0;
     this.markTone = 0;
     this.markToneFrames = 0;
     this.markRe = 0;
@@ -371,7 +389,16 @@ export class CwDecoder {
     const stationNow = steady ? median(this.stationHzs.map((m) => m.hz)) : 0;
     const tail = this.newStation(ms);
     const onStation = steady && Math.abs(this.lastMarkHz - stationNow) < VOICE_ON_STATION_HZ;
-    const quality = level * (0.7 + 0.3 * clear) * (voiced ? (onStation ? 0.85 : 0.1) : 1);
+    const sloppy = this.slowEdges();
+    // keyed CW drops right down to the noise between marks. a carrier or hum
+    // swelling up and down never gets there, it just dips a little
+    const shallow = this.noiseMean > 0 && this.lastSpaceMin > this.noiseMean * SHALLOW_SPACE_RATIO;
+    const quality =
+      level *
+      (0.7 + 0.3 * clear) *
+      (voiced ? (onStation ? 0.85 : 0.1) : 1) *
+      (sloppy ? SLOW_EDGE_PENALTY : 1) *
+      (shallow ? SHALLOW_PENALTY : 1);
     this.timer.space(this.heldSpace);
     if (tail !== null) {
       this.timer.stationChange(tail);
@@ -384,6 +411,26 @@ export class CwDecoder {
     }
     this.timer.mark(ms, quality);
     this.heldSpace = 0;
+  }
+
+  // A key switches a carrier on and off in a few ms, so through the filter
+  // a mark climbs to full strength in about one filter length and drops the
+  // same way. A hum or carrier swelling up and down, or a voice, takes far
+  // longer to get there. Rise plus fall well past what the filter explains
+  // means it was not keyed.
+  private slowEdges(): boolean {
+    const v = this.markVals;
+    if (v.length < 6) return false;
+    const sorted = [...v].sort((a, b) => a - b);
+    const top = sorted[Math.floor(sorted.length * 0.9)];
+    const near = top * 0.8;
+    let rise = 0;
+    while (rise < v.length && v[rise] < near) rise++;
+    let fall = 0;
+    while (fall < v.length && v[v.length - 1 - fall] < near) fall++;
+    const edgeMs = (rise + fall) * this.detector.frameMs;
+    const filterMs = this.detector.length * this.detector.frameMs;
+    return edgeMs > Math.max(SLOW_EDGE_MIN_MS, SLOW_EDGE_FILTERS * filterMs);
   }
 
   // Callers in a pileup often sit within 10 or 20 Hz of the run station and
@@ -494,13 +541,20 @@ export class CwDecoder {
       this.markTone += toneAt;
       this.markToneFrames++;
       this.markVoice += voiceAt;
+      if (this.markVals.length < MAX_MARK_VALS) this.markVals.push(m);
+    } else {
+      this.spaceMin = Math.min(this.spaceMin, m);
     }
     if (raw !== this.key) {
       this.pending++;
       if (this.pending >= minRun) {
         const prevMs = (this.runFrames - this.pending) * frameMs;
         if (this.key) this.endMark(prevMs);
-        else this.heldSpace += prevMs;
+        else {
+          this.heldSpace += prevMs;
+          this.lastSpaceMin = this.spaceMin;
+        }
+        this.spaceMin = Infinity;
         this.key = raw;
         this.runFrames = this.pending;
         this.pending = 0;
@@ -511,6 +565,7 @@ export class CwDecoder {
         this.markTone = 0;
         this.markToneFrames = 0;
         this.markVoice = 0;
+        this.markVals.length = 0;
       }
     } else {
       this.pending = 0;

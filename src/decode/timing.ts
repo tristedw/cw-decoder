@@ -1,4 +1,4 @@
-import { decodeChar, keepWord, type Element } from './charDecoder';
+import { decodeChar, keepWord, likelyWord, type Element } from './charDecoder';
 
 const WINDOW = 24;
 const LEARN_MARKS = 8;
@@ -17,6 +17,24 @@ const MAX_DIT = 240;
 const MAX_WORD = 16;
 // marks this much shorter than a dit are noise once the speed is known
 const BLIP_DITS = 0.5;
+// how far off a dit or dah a mark can be, and an inside gap off one unit,
+// and still count as fitting. how many to look back over, how many before
+// judging at all, and the share that has to fit
+const RHYTHM_MARK_SLACK = 1.35;
+const RHYTHM_GAP_SLACK = 1.8;
+const RHYTHM_WINDOW = 24;
+const RHYTHM_MIN_SEEN = 8;
+const RHYTHM_MIN = 0.6;
+const RHYTHM_MIN_LIKELY = 0.5;
+// fit this poor over the window means the speed itself changed
+const SPEED_JUMP_RHYTHM = 0.35;
+const TAPE_MAX = 200;
+const SPEED_JUMP_SEEN = 8;
+const SPEED_JUMP_MARKS = 6;
+// over about 40 wpm
+const FAST_DIT_MS = 30;
+const FAST_RHYTHM_MIN = 0.7;
+const FAST_CONF_MIN = 0.6;
 // dah to dit ratio past this is not one station's keying
 const MAX_DAH_RATIO = 4.5;
 
@@ -78,6 +96,14 @@ export class MorseTimer {
   private gaps: number[] = [];
   private word: string[] = [];
   private wordConf: number[] = [];
+  // whether each recent mark and inside gap landed near a dit, dah or one
+  // unit, 1 or 0. real keying lands there nearly every time, a fading
+  // carrier, a hum or someone talking lands all over the place
+  private recent: { ms: number; gap: boolean }[] = [];
+  // marks and spaces since the last word that went out, to decode again at
+  // the right speed when the speed jumps
+  private tape: { ms: number; mark: boolean; q: number }[] = [];
+  private replaying = false;
   private charDone = true;
   private wordDone = true;
   private last = '';
@@ -111,6 +137,8 @@ export class MorseTimer {
   // new signal, forget the timing stats but keep the speed as a starting guess
   restart() {
     this.commitWord();
+    this.recent = [];
+    this.tape = [];
     if (this.last && this.last !== ' ') this.out(' ', 1);
     this.acquiring = true;
     this.clearStats();
@@ -123,19 +151,124 @@ export class MorseTimer {
   mark(ms: number, quality = 1) {
     // weak junk does not get to teach the speed
     if (quality >= DROP_CONF) this.learnMark(ms);
+    // marks heard while learning count toward the rhythm too, judged once
+    // the speed is known
+    if (this.acquiring && quality >= DROP_CONF) this.keep(ms, false);
     if (this.acquiring) {
       if (this.marks.length >= LEARN_MARKS || (this.split && this.marks.length >= 4)) this.learned();
       return;
     }
+    this.record(ms, true, quality);
+    if (quality >= DROP_CONF && !this.isBlip(ms)) {
+      this.keep(ms, false);
+      if (this.checkSpeedJump()) {
+        this.replay();
+        return;
+      }
+    }
     this.applyMark(ms, quality);
+  }
+
+  // The operator changed speed, or a different station took over at a new
+  // one. Recent marks stop fitting the speed in use but still split cleanly
+  // into dits and dahs of their own, so switch straight to that speed
+  // instead of creeping toward it over a dozen garbled characters.
+  private checkSpeedJump(): boolean {
+    if (this.replaying || this.recent.length < SPEED_JUMP_SEEN || this.rhythm >= SPEED_JUMP_RHYTHM) return false;
+    // judge the new speed only from what came after the last good word,
+    // the window behind that still holds marks at the old speed
+    const logs = this.tape
+      .filter((e) => e.mark && e.q >= DROP_CONF)
+      .map((e) => Math.log(e.ms))
+      .sort((a, b) => a - b);
+    if (logs.length < SPEED_JUMP_MARKS) return false;
+    const sub = twoMeans(logs);
+    if (!sub || sub[1] - sub[0] < Math.log(2) || sub[1] - sub[0] > Math.log(MAX_DAH_RATIO)) return false;
+    const dit = clampDit(Math.exp(sub[0]));
+    if (Math.abs(Math.log(dit / this.dit)) < Math.log(1.3)) return false;
+    this.dit = dit;
+    this.dah = Math.exp(sub[1]);
+    const gaps = this.tape.filter((e) => !e.mark && e.ms < 2 * dit).map((e) => e.ms);
+    this.gap = gaps.length >= 3 ? median(gaps) : dit;
+    this.gapKnown = true;
+    // the stats the speed is tracked from start over from the new marks,
+    // or the old ones drag it straight back
+    this.marks = this.tape.filter((e) => e.mark && e.q >= DROP_CONF).map((e) => e.ms);
+    this.spaces = this.tape.filter((e) => !e.mark).map((e) => e.ms);
+    return true;
+  }
+
+  private record(ms: number, mark: boolean, q: number) {
+    if (this.replaying) return;
+    this.tape.push({ ms, mark, q });
+    if (this.tape.length > TAPE_MAX) this.tape.shift();
+  }
+
+  // everything since the last word that went out, decoded over at the new
+  // speed. the last mark that tipped it is already on the tape
+  private replay() {
+    const tape = this.tape;
+    this.tape = [];
+    this.word = [];
+    this.wordConf = [];
+    this.clearChar();
+    this.wordDone = true;
+    this.recent = [];
+    this.replaying = true;
+    for (const e of tape) {
+      if (e.mark) {
+        this.keep(e.ms, false);
+        this.applyMark(e.ms, e.q);
+      } else {
+        if (!this.charDone && this.els.length && e.ms < 2 * this.unit) {
+          this.gaps.push(e.ms);
+          this.keep(e.ms, true);
+        }
+        this.applySpace(e.ms);
+      }
+    }
+    this.replaying = false;
+    this.tape = tape.slice(-TAPE_MAX);
+  }
+
+  private keep(ms: number, gap: boolean) {
+    this.recent.push({ ms, gap });
+    if (this.recent.length > RHYTHM_WINDOW) this.recent.shift();
+  }
+
+  // share of recent marks and gaps that fit the station's timing, judged
+  // against the speed as it stands now so a speed change does not count
+  // against it. gaps inside a character run about a dit long, flicker on a
+  // swelling tone makes them far shorter than any mark
+  get rhythm() {
+    const lm = Math.log(RHYTHM_MARK_SLACK);
+    const lg = Math.log(RHYTHM_GAP_SLACK);
+    let ok = 0;
+    let seen = 0;
+    for (const e of this.recent) {
+      // gaps between letters and words can be any length, only the ones
+      // inside a letter say anything
+      if (e.gap && e.ms >= 2 * this.dit) continue;
+      seen++;
+      if (e.gap) ok += Math.abs(Math.log(e.ms / this.dit)) < lg ? 1 : 0;
+      else ok += Math.min(Math.abs(Math.log(e.ms / this.dit)), Math.abs(Math.log(e.ms / this.dah))) < lm ? 1 : 0;
+    }
+    return seen < RHYTHM_MIN_SEEN ? 1 : ok / seen;
   }
 
   // a space that just ended
   space(ms: number) {
     this.learnSpace(ms);
-    if (this.acquiring) return;
+    if (this.acquiring) {
+      this.keep(ms, true);
+      return;
+    }
     // a gap inside a character, kept for working out bad patterns
-    if (!this.charDone && this.els.length && ms < 2 * this.unit) this.gaps.push(ms);
+    this.record(ms, false, 1);
+    if (!this.charDone && this.els.length && ms < 2 * this.unit) {
+      this.gaps.push(ms);
+      this.keep(ms, true);
+    }
     this.applySpace(ms);
   }
 
@@ -175,6 +308,8 @@ export class MorseTimer {
     if (ms > RELEARN_MS && this.marks.length) {
       this.acquiring = true;
       this.clearStats();
+      this.recent = [];
+      this.tape = [];
       this.onRelearn?.();
     }
   }
@@ -242,9 +377,21 @@ export class MorseTimer {
 
   private commitWord() {
     if (!this.word.length) return;
-    if (!this.filter || keepWord(this.word, this.wordConf)) {
+    // a word only counts when the keying around it looks like keying
+    // words that are clearly meant get more slack, the keying right after
+    // learning a speed is not settled yet
+    const r = this.rhythm;
+    let rhythmOk = r >= RHYTHM_MIN || (r >= RHYTHM_MIN_LIKELY && likelyWord(this.word.join('')));
+    // flicker on noise learns very high speeds, so up there the keying has
+    // to fit well and the letters come through clean
+    if (this.dit < FAST_DIT_MS) {
+      const mean = this.wordConf.reduce((a, b) => a + b, 0) / Math.max(1, this.wordConf.length);
+      rhythmOk = rhythmOk && r >= FAST_RHYTHM_MIN && mean >= FAST_CONF_MIN;
+    }
+    if (!this.filter || (rhythmOk && keepWord(this.word, this.wordConf))) {
       this.word.forEach((ch, i) => this.out(ch, this.wordConf[i]));
       this.out(' ', 1);
+      if (!this.replaying) this.tape = [];
     }
     this.word = [];
     this.wordConf = [];

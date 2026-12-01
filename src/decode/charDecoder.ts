@@ -85,6 +85,11 @@ const SINGLE = new Set(['K', 'R', '?']);
 // Decides if a finished word is worth keeping. Noise, pileups and weak
 // callers mostly come out as lone letters, short words made of the letters
 // noise likes to make, or words with a * in them.
+// a word that is clearly meant, a common one, a callsign or a number
+export function likelyWord(w: string): boolean {
+  return KNOWN.has(w) || isCallsign(w) || /^[0-9]{1,4}$/.test(w);
+}
+
 export function keepWord(chars: string[], conf: number[]): boolean {
   const n = chars.length;
   if (!n) return false;
