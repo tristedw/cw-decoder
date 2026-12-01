@@ -7,7 +7,8 @@ export type Guess = { text: string; conf: number; fixed: boolean };
 // how far from the threshold, as a ratio, counts as fully certain
 const SURE_RATIO = Math.log(1.5);
 // most a fix can cost before giving up and printing *
-const MAX_FIX_COST = 1.2;
+// rarity adds a little to every reading, so this has room for it
+const MAX_FIX_COST = 1.5;
 
 function valid(p: string) {
   return p.length > 0 && lookup(p) !== UNKNOWN;
@@ -34,39 +35,93 @@ export function decodeChar(els: Element[], gaps: number[], dit: number, dah: num
   const cert = els.map((e) => certainty(e.ms, mid));
   const pattern = sym.join('');
 
-  if (valid(pattern)) {
-    const timing = Math.min(...cert);
+  // A clean, sure read of a common letter is taken as is. Anything shakier
+  // goes up against the other readings noise could have made out of the
+  // same marks, and the one with the lowest cost wins. Each reading costs
+  // how unsure the marks it overrules were, plus a little for how rare the
+  // letter is, so a borderline mark tips toward E or N rather than a
+  // prosign nobody sends.
+  const timing = cert.length ? Math.min(...cert) : 0;
+  if (valid(pattern) && timing >= SURE_ENOUGH) {
     return { text: lookup(pattern), conf: amp * (0.55 + 0.45 * timing), fixed: false };
   }
 
   const flip = (s: string[], i: number) => s.map((c, k) => (k === i ? (c === '.' ? '-' : '.') : c));
   const options: Option[] = [];
-  const consider = (s: string[], cost: number) => {
+  const consider = (s: string[], g: number[], cost: number) => {
     const p = s.join('');
-    if (valid(p)) options.push({ parts: [p], cost });
+    if (valid(p)) options.push({ parts: [p], cost: cost + rarity(p) });
     // try a split at each inside gap too
-    for (let j = 0; j < gaps.length && j < s.length - 1; j++) {
+    for (let j = 0; j < g.length && j < s.length - 1; j++) {
       const a = s.slice(0, j + 1).join('');
       const b = s.slice(j + 1).join('');
       if (!valid(a) || !valid(b)) continue;
-      const splitCost = certainty(gaps[j], 2 * unit);
-      options.push({ parts: [a, b], cost: cost + splitCost });
+      const splitCost = certainty(g[j], 2 * unit);
+      options.push({ parts: [a, b], cost: cost + splitCost + rarity(a) + rarity(b) });
     }
   };
 
-  consider(sym, 0);
+  consider(sym, gaps, 0);
   for (let i = 0; i < sym.length; i++) {
-    consider(flip(sym, i), cert[i]);
+    consider(flip(sym, i), gaps, cert[i]);
     if (sym.length > 7) continue;
-    for (let j = i + 1; j < sym.length; j++) consider(flip(flip(sym, i), j), cert[i] + cert[j]);
+    for (let j = i + 1; j < sym.length; j++) consider(flip(flip(sym, i), j), gaps, cert[i] + cert[j]);
+  }
+  // a mark broken in two by a fade or a noise dip: two marks with a very
+  // short gap between them read as one
+  for (let j = 0; j < gaps.length && j < els.length - 1; j++) {
+    if (gaps[j] > MERGE_GAP_DITS * dit) continue;
+    const ms = els[j].ms + gaps[j] + els[j + 1].ms;
+    const s = [...sym.slice(0, j), ms < mid ? '.' : '-', ...sym.slice(j + 2)];
+    const g = [...gaps.slice(0, j), ...gaps.slice(j + 1)];
+    consider(s, g, MERGE_COST * (gaps[j] / (MERGE_GAP_DITS * dit)));
+  }
+  // a weak blip that was only noise, dropped
+  for (let i = 0; i < els.length && els.length > 1; i++) {
+    if (els[i].q >= DROP_MAX_Q) continue;
+    const s = [...sym.slice(0, i), ...sym.slice(i + 1)];
+    const g = i === 0 ? gaps.slice(1) : [...gaps.slice(0, i - 1), ...gaps.slice(i)];
+    consider(s, g, DROP_COST * (els[i].q / DROP_MAX_Q) + DROP_BASE);
   }
 
   options.sort((a, b) => a.cost - b.cost);
   const best = options[0];
   if (!best || best.cost > MAX_FIX_COST) return { text: UNKNOWN, conf: amp * 0.3, fixed: false };
   const text = best.parts.map(lookup).join('');
+  // the reading the marks gave straight up won, it just was not that sure
+  if (best.parts.length === 1 && best.parts[0] === pattern) {
+    return { text, conf: amp * (0.55 + 0.45 * timing), fixed: false };
+  }
   return { text, conf: amp * 0.5 * Math.max(0.3, 1 - best.cost / 1.5), fixed: true };
 }
+
+// how often each character turns up in CW traffic, contests and ragchews,
+// roughly. the cost is the log of how much rarer than E it is, kept small
+// so it only breaks ties between readings the timing cannot tell apart
+const FREQ: Record<string, number> = {
+  E: 12, T: 9, A: 8, O: 7.5, N: 7.5, I: 7, S: 6.5, R: 6, H: 4.5, L: 4, D: 4, C: 3.5, U: 3, M: 3, W: 3.5,
+  // callsigns lean hard on a few letters, VE, K, W, JA, so those get a lift
+  F: 2.2, G: 2, Y: 2, P: 2, B: 1.6, V: 3, K: 4, X: 1, J: 1.5, Q: 1.2, Z: 0.5,
+  '0': 1.5, '1': 1.5, '2': 1.3, '3': 1.3, '4': 1.2, '5': 2, '6': 1, '7': 1.2, '8': 1, '9': 1.2,
+  '?': 0.4, '/': 0.4, '=': 0.2, '.': 0.15, ',': 0.15,
+};
+const RARITY_WEIGHT = 0.15;
+const RARE_FLOOR = 0.05;
+
+function rarity(p: string) {
+  const f = FREQ[lookup(p)] ?? RARE_FLOOR;
+  return RARITY_WEIGHT * Math.log(12 / f);
+}
+
+// a read with every mark at least this sure skips the search
+const SURE_ENOUGH = 0.8;
+// two marks this close, in dits, may be one mark split by a dip
+const MERGE_GAP_DITS = 0.5;
+const MERGE_COST = 0.6;
+// marks weaker than this may be noise, and what dropping one costs
+const DROP_MAX_Q = 0.5;
+const DROP_COST = 0.8;
+const DROP_BASE = 0.2;
 
 // letters noise tends to make on its own
 const NOISE_LETTERS = new Set(['E', 'I', 'T', 'S', 'H', 'N', 'A', 'M']);

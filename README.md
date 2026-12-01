@@ -35,11 +35,11 @@ audio -> tone finder (FFT) -> mixers + boxcar filters -> squelch + slicer
 Everything runs in an AudioWorklet so the page never stalls it. The decoder in `src/decode` has no DOM in it and runs in node for the tests.
 
 - **Tone finder.** Picks keyed signals out of the spectrum. Steady carriers and birdies are skipped since they never drop to the noise floor between elements. Noise is measured locally around each tone, mic audio is far from flat.
-- **Detector.** Mixes the tone down with a rotating phasor and runs a boxcar sized to the sending speed. Reference channels either side catch broadband clicks and static crashes, channels at the filter's first null catch a nearby station leaking in, and after a handoff between stations the one just left gets its own channel.
+- **Detector.** Mixes the tone down with a rotating phasor and runs a boxcar sized to the sending speed. A phase locked loop follows the station's carrier, and once it has a steady lock only the part of the output lined up with that phase is used. That halves the noise and drops the bias a plain magnitude has near the noise floor, which is where most of the weak signal gain comes from. Reference channels either side catch broadband clicks and static crashes, channels at the filter's first null catch a nearby station leaking in, and after a handoff between stations the one just left gets its own channel.
 - **Squelch.** Envelope energy over a centered window against the noise floor from the FFT, calibrated so pure noise reads 1.0.
 - **Slicer.** Averages the level while key down and key up and puts the threshold between them, which holds up in noise and through fading far better than peak trackers. Tracks the level of the station being followed so weak callers and noise in the gaps score low.
-- **Timing.** Splits recent marks into dit and dah clusters with medians, so blips and stretched elements do not drag the speed around. While learning a new signal it records the audio, then runs it through again once the speed is known so the first letters come out right.
-- **Character decode.** Bad patterns get the cheapest fix (flip the least certain mark, or split at a gap that was nearly a letter gap) instead of a `*`.
+- **Timing.** Splits recent marks into dit and dah clusters with medians, so blips and stretched elements do not drag the speed around. While learning a new signal it records the audio, then runs it through again once the speed is known so the first letters come out right. A rhythm check holds back words whose marks and gaps do not fit dit, dah and unit timing, and when the keying stops fitting but splits cleanly at a new speed it switches and decodes those words again.
+- **Character decode.** Any read that is not clearly sure goes up against the other readings noise could have made of the same marks: a mark flipped, two marks merged that a dip split, a weak blip dropped, or a split at a gap that was nearly a letter gap. Each costs how sure the overruled marks were plus a small penalty for rare letters, and the cheapest wins.
 - **Contest tracker.** Matches words to stations by tone and by the order of a QSO, since callers often sit within a few Hz of the run station.
 
 ## Accuracy
@@ -49,14 +49,16 @@ Synthetic test set, character error rate, SNR in 2.5 kHz:
 | Condition | CER |
 | --- | --- |
 | Clean, 5 to 50 wpm | 0% |
-| 3 dB | 0% |
 | 0 dB | about 1% |
-| -3 dB | about 3% |
-| -6 dB | about 15% |
-| 6 dB with 15 dB fades | about 2% |
+| -3 dB | about 2% |
+| -6 dB | about 12% |
+| -9 dB | about 55% |
+| 6 dB with 15 dB fades | about 9% |
+| 0 dB with 10 dB fades | about 20% |
 | Hand sent timing, heavy weighting | 0 to 2% |
+| Talking, knocks, hum, music, AGC noise, no CW at all | 0 characters |
 
-Then tuned against real CQ WW CW pileups off the air.
+`npm run weak` and `npm run quiet` run the weak signal and no CW sets. Then tuned against real CQ WW CW pileups off the air.
 
 ## Run it
 

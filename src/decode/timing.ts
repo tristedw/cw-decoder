@@ -30,6 +30,9 @@ const RHYTHM_MIN_LIKELY = 0.5;
 const SPEED_JUMP_RHYTHM = 0.35;
 const TAPE_MAX = 200;
 const SPEED_JUMP_SEEN = 8;
+// a word gap is 7 units and a letter gap 3, noise smears marks into the
+// gaps and shortens them, so the split sits a little under halfway
+const WORD_GAP_UNITS = 5;
 const SPEED_JUMP_MARKS = 6;
 const BLIP_COUNT_CONF = 0.6;
 const BLIP_COUNT_DITS = 0.2;
@@ -382,7 +385,7 @@ export class MorseTimer {
       }
       this.clearChar();
     }
-    if (this.charDone && !this.wordDone && ms >= 5 * u) {
+    if (this.charDone && !this.wordDone && ms >= WORD_GAP_UNITS * u) {
       this.commitWord();
       this.wordDone = true;
     }
